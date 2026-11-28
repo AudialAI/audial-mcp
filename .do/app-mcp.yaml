@@ -106,7 +106,8 @@ services:
         scope: RUN_TIME
       # Claude's file uploads on /claude/mcp (upload_file, and PUT /claude/uploads/<token>):
       # "off" shows the tool to nobody; Audial user ids, comma-separated, show it to those
-      # accounts; "all" to everyone. Claude only sends files once Anthropic has approved the
+      # accounts; "all" to everyone. Anything else (false, none, a typo) stops the server at
+      # startup rather than guess. Claude only sends files once Anthropic has approved the
       # host mcp.audialmusic.ai for the directory listing (docs/LISTING-CLAUDE.md section 10).
       # Uploads use this instance's disk (up to 1 GiB, 300 MiB per account, kept 24 h like
       # results), which is why the results cap above leaves room.

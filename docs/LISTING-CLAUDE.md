@@ -215,11 +215,18 @@ Today a user has to paste a link; with this, a file attached in a Claude chat wo
   account only, for 24 hours (the results' lifetime).
 - A call that doesn't declare `upload` gets `-32021` (HTTP 400 on 2026-07-28). Inline `data`,
   an empty file, over 100 MB or a non-audio type: `isError`.
-- Disk: at most 300 MiB of uploads per account and 1 GiB in all, the oldest stored going first.
+- Limits, so one account can neither exhaust the server nor push anyone else out: at most 4
+  unfinished uploads per account; `upload_file` takes no argument but `file`, whose details are
+  capped (16 KiB) and kept only as a digest; every file counts at least 1 MiB toward 300 MiB per
+  account and 1 GiB in all. Space short means a plain refusal (saying whether it is the
+  account's or the shared space); nothing is deleted then. A confirmed upload frees space only
+  from its own account's oldest uploads. Each call's bookkeeping costs the same however many
+  records other accounts hold.
 - Logs: no upload link, token, requestState or id; uvicorn's loggers carry a filter for the
   upload path besides the access log being off.
 
-**The gate:** `AUDIAL_MCP_CLAUDE_UPLOADS` in `.do/app-mcp.yaml` is `off`: nobody sees the tool,
+**The gate:** `AUDIAL_MCP_CLAUDE_UPLOADS` in `.do/app-mcp.yaml` is `off` (any value but `off`,
+`all` or well-formed Audial user ids stops the server at startup): nobody sees the tool,
 a call to it fails like a call to an unknown tool, nothing is advertised and the PUT route
 isn't served; the endpoint answers byte for byte as before. Audial user ids, comma-separated,
 show it to those accounts only (`tools/list` is `cacheScope: "private"`, `ttlMs: 0`); `all`

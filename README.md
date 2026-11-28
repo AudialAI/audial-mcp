@@ -251,7 +251,7 @@ It works differently from the local server:
 | `AUDIAL_MCP_WORK_DIR` (downloaded inputs and results) | system temp folder |
 | `AUDIAL_MCP_MAX_RESULTS_MB` (past this, the oldest results go before they expire) | no cap |
 | `AUDIAL_MCP_DOMAIN_CHALLENGE` (the domain-verification token ChatGPT's plugin portal gives) | none |
-| `AUDIAL_MCP_CLAUDE_UPLOADS` (who gets `upload_file` on `/claude/mcp`: `off`, Audial user ids comma-separated, or `all`) | `off` |
+| `AUDIAL_MCP_CLAUDE_UPLOADS` (who gets `upload_file` on `/claude/mcp`: `off`, Audial user ids comma-separated, or `all`; any other value stops the server) | `off` |
 
 Jobs, results and uploaded files are kept by the process and its work folder, so run one
 instance.
