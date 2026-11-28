@@ -48,7 +48,14 @@ EXPECTED = {
     "sign_in": (False, False, False),
     # Revokes this computer's key: the one tool that undoes something.
     "sign_out": (False, True, False),
+    # /claude/mcp only, behind AUDIAL_MCP_CLAUDE_UPLOADS: saves the file a user attached in
+    # Claude on this server. Claude's file-upload doc asks a tool that saves a file for
+    # readOnlyHint false and destructiveHint true. Closed world: it fetches nothing.
+    "upload_file": (False, True, False),
 }
+
+# Tools only the Claude endpoint lists, and only to the accounts its gate names.
+CLAUDE_ONLY = {"upload_file"}
 
 
 def _check(tool) -> None:
@@ -66,7 +73,7 @@ def _check(tool) -> None:
 async def test_every_stdio_tool_has_a_title_and_the_decided_hints():
     async with Client(server_mod.mcp) as client:
         tools = (await client.list_tools()).tools
-    assert {t.name for t in tools} == set(EXPECTED) - {"check_job"}
+    assert {t.name for t in tools} == set(EXPECTED) - {"check_job"} - CLAUDE_ONLY
     for tool in tools:
         _check(tool)
 
@@ -82,7 +89,7 @@ async def test_every_remote_tool_has_a_title_and_the_decided_hints(tmp_path, iss
         env={"AUDIAL_MCP_WORK_DIR": str(tmp_path)},
     )
     tools = await server_mod._remote_server(settings).list_tools()
-    assert {t.name for t in tools} == set(EXPECTED) - server_mod.LOCAL_ONLY_TOOLS
+    assert {t.name for t in tools} == set(EXPECTED) - server_mod.LOCAL_ONLY_TOOLS - CLAUDE_ONLY
     for tool in tools:
         _check(tool)
 
@@ -112,8 +119,31 @@ async def test_the_claude_endpoint_keeps_every_tool_s_title_and_hints(tmp_path, 
         assert (tool.title, tool.annotations) == (same.title, same.annotations), tool.name
 
 
-def test_only_sign_out_is_destructive_and_no_job_tool_is_read_only():
-    assert [name for name, hints in EXPECTED.items() if hints[1]] == ["sign_out"]
+@pytest.mark.anyio
+@pytest.mark.parametrize("issuer", [None, "https://auth.example.test"])
+async def test_the_claude_endpoint_s_upload_tool_has_a_title_and_the_decided_hints(
+    tmp_path, issuer
+):
+    settings = remote_mode.remote_settings(
+        host="127.0.0.1",
+        port=8000,
+        public_url="https://mcp.example.test",
+        authorization_server=issuer,
+        env={"AUDIAL_MCP_WORK_DIR": str(tmp_path), "AUDIAL_MCP_CLAUDE_UPLOADS": "all"},
+    )
+    board = remote_mode.Remote.create(settings).uploads
+    claude = await server_mod._remote_server(
+        settings, omit=server_mod.CLAUDE_OMITTED_TOOLS, uploads=board
+    ).list_tools()
+    assert len(claude) == 17
+    for tool in claude:
+        _check(tool)
+    [upload] = [t for t in claude if t.name == "upload_file"]
+    assert upload.annotations.title == upload.title == "Upload a file"
+
+
+def test_only_sign_out_and_upload_file_are_destructive_and_no_job_tool_is_read_only():
+    assert {name for name, hints in EXPECTED.items() if hints[1]} == {"sign_out", "upload_file"}
     jobs = {name for name, hints in EXPECTED.items() if hints == JOB}
     assert "analyze" in jobs  # it uploads the file and records an execution
 

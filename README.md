@@ -209,6 +209,14 @@ It works differently from the local server:
   client attached, given as `{"download_url": ..., "file_id": ...}`. The server downloads it,
   up to 100 MB, from public addresses only, and deletes it when the job ends. Local paths
   are refused.
+- **Files attached in Claude can be uploaded (off by default).** On `/claude/mcp`, for the
+  accounts `AUDIAL_MCP_CLAUDE_UPLOADS` names, an `upload_file` tool takes a file the user
+  attached in Claude through Claude's file-upload extension (`io.modelcontextprotocol/files`,
+  protocol 2026-07-28): Claude sends the bytes to `PUT <public url>/claude/uploads/<token>`
+  (one file, one write, 30 minutes), and the tool returns an id, `upload:...`, that any tool's
+  file argument takes in place of a link, for the same account, for 24 hours. Up to 100 MB of
+  WAV, MP3, AIFF, FLAC, M4A, OGG, AAC or MIDI, checked by size, SHA-256 and the file's own
+  bytes. Claude sends files only to a directory connector whose hosts Anthropic has approved.
 - **Results come back as download links.** Each file's `path` is a link under
   `<public url>/files/`, valid for 24 hours.
 - **Long jobs don't hold the call open.** A job still running after 40 seconds returns
@@ -243,8 +251,10 @@ It works differently from the local server:
 | `AUDIAL_MCP_WORK_DIR` (downloaded inputs and results) | system temp folder |
 | `AUDIAL_MCP_MAX_RESULTS_MB` (past this, the oldest results go before they expire) | no cap |
 | `AUDIAL_MCP_DOMAIN_CHALLENGE` (the domain-verification token ChatGPT's plugin portal gives) | none |
+| `AUDIAL_MCP_CLAUDE_UPLOADS` (who gets `upload_file` on `/claude/mcp`: `off`, Audial user ids comma-separated, or `all`; any other value stops the server) | `off` |
 
-Jobs and results are kept by the process and its work folder, so run one instance.
+Jobs, results and uploaded files are kept by the process and its work folder, so run one
+instance.
 `GET /healthz` reports the version. The hosted server at `https://mcp.audialmusic.ai` is
 deployed with `.do/app-mcp.yaml` (DigitalOcean App Platform).
 
