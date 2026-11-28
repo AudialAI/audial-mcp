@@ -184,3 +184,68 @@ characters, and no tool takes free-form API requests.
 - **Not for this listing:** the directory no longer accepts local servers packaged as MCPB
   desktop extensions. A local server (audial-live) can only be listed inside a Claude plugin
   ([plugins/submit](https://claude.com/docs/plugins/submit)).
+
+## 10. File uploads from Claude (built, shipped dark)
+
+Written 2026-11-28 against
+[connectors/building/files](https://claude.com/docs/connectors/building/files) and the
+[File Uploads extension draft](https://github.com/modelcontextprotocol/experimental-ext-file-uploads/blob/main/specification/draft/file-uploads.md).
+Today a user has to paste a link; with this, a file attached in a Claude chat works too.
+
+**What the server does** (`src/audial_mcp/uploads.py`, tests in `tests/test_uploads.py`):
+
+- `/claude/mcp` answers `server/discover` (protocol 2026-07-28) with
+  `capabilities.extensions["io.modelcontextprotocol/files"] = {"upload": {}}`. `/mcp` (ChatGPT)
+  advertises nothing new, and its `tools/list` is pinned byte for byte.
+- One new tool, `upload_file` ("Upload a file"; `readOnlyHint: false`, `destructiveHint: true`,
+  `openWorldHint: false`), with one argument, `file`: the doc's file object, copied exactly, with
+  `x-mcp-file: {accept: [audio types and audio/midi], maxSize: 104857600}`. No existing tool
+  gets a file argument.
+- First call: one target, `PUT https://mcp.audialmusic.ai/claude/uploads/<token>`,
+  `credentials: "omit"`, `Content-Type: application/octet-stream`, valid 30 minutes; a
+  `requestState` that is a random id for an in-process record (call, arguments, user), valid
+  60 minutes, used once.
+- The PUT: a plain route, no MCP sign-in; the 256-bit token is its authorization. Exactly the
+  declared size (Content-Length and body), up to 100 MiB; 200 only once the file is on disk;
+  404 for a token that is unknown, expired or used.
+- Second call, in the doc's order: the state (else `-32602`), the tool, arguments and user
+  (else `-32602`), the bytes (arrived, size, SHA-256 against `digest` when given, magic bytes;
+  else `isError` with one sentence), one use, then the file leaves staging. The result is an
+  id, `upload:...`, which every tool's file argument takes in place of a link, for the same
+  account only, for 24 hours (the results' lifetime).
+- A call that doesn't declare `upload` gets `-32021` (HTTP 400 on 2026-07-28). Inline `data`,
+  an empty file, over 100 MB or a non-audio type: `isError`.
+- Disk: at most 300 MiB of uploads per account and 1 GiB in all, the oldest stored going first.
+- Logs: no upload link, token, requestState or id; uvicorn's loggers carry a filter for the
+  upload path besides the access log being off.
+
+**The gate:** `AUDIAL_MCP_CLAUDE_UPLOADS` in `.do/app-mcp.yaml` is `off`: nobody sees the tool,
+a call to it fails like a call to an unknown tool, nothing is advertised and the PUT route
+isn't served; the endpoint answers byte for byte as before. Audial user ids, comma-separated,
+show it to those accounts only (`tools/list` is `cacheScope: "private"`, `ttlMs: 0`); `all`
+to everyone. Claude can keep an account's tool list for about six hours, so add a test
+account before it connects.
+
+**Before it can work in Claude:**
+
+1. The directory listing (sections 1-9) is published, at `https://mcp.audialmusic.ai/claude/mcp`.
+   Claude transfers files only for a connector added from the directory, never one added by URL.
+2. Anthropic approves the host. Email `mcp-review@anthropic.com`, subject
+   `Connector file hosts: Audial`, with:
+   - **Listing:** Audial, server URL `https://mcp.audialmusic.ai/claude/mcp`.
+   - **Hosts:** `mcp.audialmusic.ai`, the MCP server itself: Claude PUTs each file to
+     `https://mcp.audialmusic.ai/claude/uploads/<token>` (no other host; Claude gets no files
+     from Audial, since no tool returns a download target).
+   - **Use:** production; one host every Audial user shares (each upload link is single-use
+     and tied to one account); served by DigitalOcean App Platform, whose edge is in front of it
+     (say whether that counts as a CDN once checked).
+   - **Ownership:** the host is on audialmusic.ai, the listing's own domain.
+   - **Test organization:** the email of the Claude account Zach tests with (and its
+     Organization ID if it is in a Team or Enterprise organization), and a request to turn on
+     file transfers for it.
+3. Set `AUDIAL_MCP_CLAUDE_UPLOADS` to that account's Audial user id, deploy, and test in Claude
+   Code from the directory connector (the doc's "Test in Claude Code"). Then `all`.
+
+Adding `upload_file` to the listing is a material change (section 9): report it to Anthropic
+when the gate opens to everyone. With it on, the endpoint lists 17 tools, and `upload_file` is
+the one destructive one (it saves the user's file on Audial's server).
