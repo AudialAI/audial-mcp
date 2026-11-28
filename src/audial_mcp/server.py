@@ -230,10 +230,13 @@ def _redact(value: Any) -> Any:
 def _redact_text(text: str) -> str:
     """Replace any configured credential appearing inside `text`.
 
-    In remote mode server paths go too: a result's becomes its download link.
+    In remote mode server paths go too: a result's becomes its download link. So do upload ids
+    (`upload:...`): each is its account's handle on a file, and an error's text is also logged.
     """
     for secret in _secrets():
         text = text.replace(secret, REDACTED)
+    if _remote is not None:
+        text = uploads_mode.redact_ids(text)
     return _remote.scrub(text) if _remote is not None else text
 
 
@@ -745,8 +748,10 @@ def _analysis_source(
         )
     if analysis_id:
         if not _ID_RE.fullmatch(analysis_id):
+            # The value is not repeated: the refusal is also logged, and a wrong kind of id
+            # (an upload id, say) has no business in a log.
             raise ValidationError(
-                f"{analysis_id!r} is not an analysis id (letters, digits, '_' and '-' only). "
+                "That is not an analysis id (letters, digits, '_' and '-' only). "
                 "Use the analysis_id a segment result returned."
             )
         return analysis_id, None
@@ -1566,8 +1571,10 @@ async def service_status(
             )
         ):
             known = ", ".join(sorted({*STATUS_FUNCTIONS, *_ADDON_FUNCTIONS} - omitted))
+            # A tool name is repeated back; anything else (an id, say) is not.
+            shown = repr(tool) if _TOOL_NAME_RE.fullmatch(tool) else "That"
             raise ValidationError(
-                f"{tool!r} is not an Audial tool. Give one of: {known}, or omit it for all."
+                f"{shown} is not an Audial tool. Give one of: {known}, or omit it for all."
             )
         await _apply_credentials(ctx)
         function = _ADDON_FUNCTIONS.get(tool, tool) if tool is not None else None
@@ -1658,7 +1665,7 @@ async def pipeline_status(
     try:
         if not _PIPELINE_ID_RE.fullmatch(pipeline_id):
             raise ValidationError(
-                f"{pipeline_id!r} is not a pipeline id (letters, digits, '_' and '-' only). "
+                "That is not a pipeline id (letters, digits, '_' and '-' only). "
                 "Use the execution_id a segment or generate_samples result returned."
             )
         await _apply_credentials(ctx)

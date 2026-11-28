@@ -515,9 +515,13 @@ async def test_inline_data_an_empty_file_a_big_file_and_other_types_are_refused(
             result = message(await call(http, arguments))["result"]
             assert result["isError"] is True, arguments
         # What Claude sends for audio it can name, or for a type it doesn't know: accepted.
-        for mime in ("audio/mpeg", "audio/x-m4a", "audio/midi", "application/octet-stream",
-                     "audio/wav; codecs=1", "AUDIO/FLAC"):  # fmt: skip
-            result = message(await call(http, {"file": file_input(WAV, mime=mime)}))["result"]
+        # Split between two accounts: each may have only four unfinished uploads.
+        accepted = ("audio/mpeg", "audio/x-m4a", "audio/midi", "application/octet-stream",
+                    "audio/wav; codecs=1", "AUDIO/FLAC")  # fmt: skip
+        for n, mime in enumerate(accepted):
+            result = message(
+                await call(http, {"file": file_input(WAV, mime=mime)}, key=(KEY_A, KEY_B)[n % 2])
+            )["result"]
             assert result["resultType"] == "upload_required", mime
     # Nothing is written before bytes arrive.
     assert board_files(tmp_path) == []
@@ -550,11 +554,12 @@ async def test_an_uploaded_file_lasts_as_long_as_results(tmp_path, stdio_setting
 
 @pytest.mark.anyio
 async def test_the_upload_space_is_capped(tmp_path, stdio_settings, monkeypatch):
-    monkeypatch.setattr(uploads, "MAX_USER_BYTES", 2 * len(WAV))
+    # Each file counts at least MIN_CHARGE, so this is room for two.
+    monkeypatch.setattr(uploads, "MAX_USER_BYTES", 2 * uploads.MIN_CHARGE)
     async with serving(settings_for(tmp_path)) as http:
         oldest = await upload(http, WAV)
         await upload(http, WAV)
-        # A third file makes room by dropping the same account's oldest upload.
+        # A third file, once confirmed, makes room by dropping the account's oldest upload.
         newest = await upload(http, WAV)
         assert board().resolve(oldest, "user-a") is None
         assert board().resolve(newest, "user-a") is not None
@@ -562,7 +567,7 @@ async def test_the_upload_space_is_capped(tmp_path, stdio_settings, monkeypatch)
         mine = await upload(http, WAV, key=KEY_B)
         assert board().resolve(mine, "user-b") is not None
         # More than the cap at once, before anything is stored, is refused plainly.
-        monkeypatch.setattr(uploads, "MAX_USER_BYTES", len(WAV) - 1)
+        monkeypatch.setattr(uploads, "MAX_USER_BYTES", uploads.MIN_CHARGE - 1)
         result = message(await call(http, {"file": file_input(WAV)}))["result"]
         assert result["isError"] is True and "space" in result["content"][0]["text"]
 
@@ -571,7 +576,7 @@ async def test_the_upload_space_is_capped(tmp_path, stdio_settings, monkeypatch)
 async def test_space_held_for_a_file_that_never_came_is_freed_when_its_link_expires(
     tmp_path, stdio_settings, monkeypatch
 ):
-    monkeypatch.setattr(uploads, "MAX_USER_BYTES", len(WAV))
+    monkeypatch.setattr(uploads, "MAX_USER_BYTES", uploads.MIN_CHARGE)
     clock = Clock()
     async with serving(settings_for(tmp_path), clock) as http:
         await first(http, WAV)  # holds the account's whole space, and nothing is sent
@@ -856,10 +861,11 @@ def test_the_gate_comes_from_the_environment():
 
     assert not gate(None).on and not gate("off").on and not gate("").on and not gate(" OFF ").on
     assert gate("all").allows("anyone") and gate("All").on
-    listed = gate("u1, u2,,")
-    assert listed.allows("u1") and listed.allows("u2") and not listed.allows("u3")
-    assert not listed.allows(None) and not listed.allows("")
-    assert not gate("off").allows("u1")
+    # Firebase user ids (28 characters) and the shorter ids tests and smoke accounts use.
+    listed = gate("Xq3fT9aLpZ0bYc2dWe4rGh5iJk6l, user-b,,")
+    assert listed.allows("Xq3fT9aLpZ0bYc2dWe4rGh5iJk6l") and listed.allows("user-b")
+    assert not listed.allows("user-c") and not listed.allows(None) and not listed.allows("")
+    assert not gate("off").allows("user-b")
 
 
 @pytest.mark.parametrize(
@@ -870,13 +876,7 @@ def test_the_gate_comes_from_the_environment():
         (b"FORM\x00\x00\x00\x10AIFCFVER", "aiff"),
         (b"fLaC\x00\x00\x00\x22" + b"\0" * 8, "flac"),
         (b"OggS\x00\x02" + b"\0" * 10, "ogg"),
-        (b"ID3\x04\x00\x00\x00\x00\x00\x00" + b"\xff\xfb\x90\x64" + b"\0" * 8, "mp3"),
-        (b"\xff\xfb\x90\x64" + b"\0" * 12, "mp3"),
-        (b"\xff\xf3\x64\xc4" + b"\0" * 12, "mp3"),
         (b"\x00\x00\x00\x20ftypM4A \x00\x00\x02\x00M4A mp42isom", "m4a"),
-        (b"\x00\x00\x00\x18ftypmp42\x00\x00\x00\x00mp42isom", "m4a"),
-        (b"\xff\xf1\x50\x80\x02\x1f\xfc" + b"\0" * 9, "aac"),
-        (b"\xff\xf9\x50\x80\x02\x1f\xfc" + b"\0" * 9, "aac"),
         (MIDI, "midi"),
         # A FLAC file behind an ID3 tag is still FLAC.
         (b"ID3\x03\x00\x00\x00\x00\x00\x04abcd" + b"fLaC\x00\x00\x00\x22" + b"\0" * 8, "flac"),
@@ -902,3 +902,363 @@ def test_the_uploads_setting_is_off_in_the_deployed_spec():
     [service] = spec["services"]
     env = {e["key"]: e.get("value") for e in service["envs"]}
     assert env["AUDIAL_MCP_CLAUDE_UPLOADS"] == "off"
+
+
+# --- review of PR #24 --------------------------------------------------------------------------
+#
+# Each finding of the independent review, reproduced first. IMPORTANT 1: one account could fill
+# the server's memory with first calls that never send bytes. IMPORTANT 2: a first call alone
+# deleted other accounts' (and the caller's own) stored uploads. MINOR 3-7: the second call's
+# check order, an upload id in the INFO log, a lax gate, a weak type sniff, a copy under the lock.
+
+
+@pytest.mark.anyio
+async def test_upload_file_takes_only_its_file_argument(tmp_path, stdio_settings):
+    """IMPORTANT 1: an extra argument (here 2 MB of padding) is refused, and nothing is kept."""
+    async with serving(settings_for(tmp_path)) as http:
+        for extra in ({"pad": "x" * 2_000_000}, {"folder": "a"}, {"note": None}):
+            result = message(await call(http, {"file": file_input(WAV), **extra}))["result"]
+            assert result["isError"] is True, extra
+            assert "only" in result["content"][0]["text"]
+        assert board().pending_count() == 0
+
+
+@pytest.mark.anyio
+async def test_a_file_argument_too_large_to_be_a_file_s_details_is_refused(
+    tmp_path, stdio_settings
+):
+    """IMPORTANT 1: the arguments a requestState binds are capped, and kept as a digest."""
+    async with serving(settings_for(tmp_path)) as http:
+        huge = file_input(WAV, name="x" * (uploads.MAX_ARGUMENTS_BYTES + 1) + ".wav")
+        result = message(await call(http, {"file": huge}))["result"]
+        assert result["isError"] is True and board().pending_count() == 0
+        long_but_fine = file_input(WAV, name="x" * 1000 + ".wav")
+        result = message(await call(http, {"file": long_but_fine}))["result"]
+        assert result["resultType"] == "upload_required"
+        [record] = board()._pending.values()
+        # A fixed-size digest, whatever the arguments weighed.
+        assert len(record.arguments) == 64
+
+
+@pytest.mark.anyio
+async def test_an_account_has_at_most_four_unfinished_uploads(tmp_path, stdio_settings):
+    """IMPORTANT 1: first calls that never send bytes can't pile up for an hour."""
+    clock = Clock()
+    async with serving(settings_for(tmp_path), clock) as http:
+        started = [await first(http, WAV) for _ in range(uploads.MAX_OPEN_UPLOADS)]
+        fifth = message(await call(http, {"file": file_input(WAV)}, rid=9))["result"]
+        assert fifth["isError"] is True and "unfinished" in fifth["content"][0]["text"]
+        assert board().pending_count() == uploads.MAX_OPEN_UPLOADS
+        # Another account is not held up by this one.
+        other = message(await call(http, {"file": file_input(WAV)}, key=KEY_B))["result"]
+        assert other["resultType"] == "upload_required"
+        # Finishing one frees a place.
+        target, state, arguments = started[0]
+        assert (await put(http, target, WAV)).status_code == 200
+        done = message(await call(http, arguments, state=state, rid=10))["result"]
+        assert done.get("isError") is not True
+        again = message(await call(http, {"file": file_input(WAV)}, rid=11))["result"]
+        assert again["resultType"] == "upload_required"
+        # A link that expired with nothing sent frees its place too.
+        clock.now += uploads.TARGET_TTL_S + 1
+        for rid in range(12, 12 + uploads.MAX_OPEN_UPLOADS):
+            later = message(await call(http, {"file": file_input(WAV)}, rid=rid))["result"]
+            assert later["resultType"] == "upload_required", rid
+
+
+@pytest.mark.anyio
+async def test_every_reservation_counts_at_least_a_minimum_size(
+    tmp_path, stdio_settings, monkeypatch
+):
+    """IMPORTANT 1: tiny declared sizes can't stand for unbounded numbers of records."""
+    monkeypatch.setattr(uploads, "MAX_USER_BYTES", 2 * uploads.MIN_CHARGE)
+    async with serving(settings_for(tmp_path)) as http:
+        tiny = file_input(WAV[:13])
+        for rid in (1, 2):
+            result = message(await call(http, {"file": tiny}, rid=rid))["result"]
+            assert result["resultType"] == "upload_required"
+        third = message(await call(http, {"file": tiny}, rid=3))["result"]
+        assert third["isError"] is True and "this account" in third["content"][0]["text"].lower()
+
+
+def test_bookkeeping_does_not_grow_with_other_accounts_records(tmp_path, monkeypatch):
+    """IMPORTANT 1: a first call and a PUT lookup cost the same with 20,000 records held."""
+    monkeypatch.setattr(uploads, "MAX_STORE_BYTES", 10**15)
+
+    def cost(board, users, calls=200) -> float:
+        started = time.perf_counter()
+        for i in range(calls):
+            f = {"id": "f", "mimeType": "audio/wav", "size": 1}
+            board._first_call(users(i), "upload_file", {"file": f}, f)
+            board._claim("A" * 43)
+        return (time.perf_counter() - started) / calls
+
+    board_ = uploads.UploadBoard(tmp_path / "u", PUBLIC, 86400, uploads.parse_gate("all"))
+    empty = cost(board_, lambda i: f"warm-{i:05d}")
+    for n in range(5000):
+        for _ in range(uploads.MAX_OPEN_UPLOADS):
+            f = {"id": "f", "mimeType": "audio/wav", "size": 1}
+            board_._first_call(f"acct-{n:05d}", "upload_file", {"file": f}, f)
+    assert board_.pending_count() >= 20_000
+    full = cost(board_, lambda i: f"late-{i:05d}")
+    assert full < 5 * empty + 0.0005, (empty, full)
+
+
+@pytest.mark.anyio
+async def test_a_first_call_never_deletes_another_account_s_upload(
+    tmp_path, stdio_settings, monkeypatch
+):
+    """IMPORTANT 2: space short means a refusal, never someone else's file gone."""
+    monkeypatch.setattr(uploads, "MAX_STORE_BYTES", 2 * uploads.MIN_CHARGE)
+    async with serving(settings_for(tmp_path)) as http:
+        b1 = await upload(http, WAV, key=KEY_B)
+        b2 = await upload(http, WAV, key=KEY_B)
+        result = message(await call(http, {"file": file_input(WAV)}, key=KEY_A))["result"]
+        assert result["isError"] is True
+        text = result["content"][0]["text"]
+        # The server's space, shared by everyone: not this account's.
+        assert "this account" not in text.lower() and "everyone" in text
+        assert board().resolve(b1, "user-b") is not None
+        assert board().resolve(b2, "user-b") is not None
+
+
+@pytest.mark.anyio
+async def test_repeated_first_calls_never_delete_the_account_s_own_uploads(
+    tmp_path, stdio_settings, monkeypatch
+):
+    """IMPORTANT 2: Claude may repeat a first call; that alone deletes nothing."""
+    monkeypatch.setattr(uploads, "MAX_USER_BYTES", 2 * uploads.MIN_CHARGE)
+    async with serving(settings_for(tmp_path)) as http:
+        a1 = await upload(http, WAV)
+        a2 = await upload(http, WAV)
+        for rid in (7, 8):
+            await call(http, {"file": file_input(WAV)}, rid=rid)
+        assert board().resolve(a1, "user-a") is not None
+        assert board().resolve(a2, "user-a") is not None
+
+
+@pytest.mark.anyio
+async def test_one_account_s_reservations_refuse_others_with_the_true_reason(
+    tmp_path, stdio_settings, monkeypatch
+):
+    """IMPORTANT 2: when the shared space is held, the refusal doesn't blame the account."""
+    monkeypatch.setattr(uploads, "MAX_STORE_BYTES", 2 * uploads.MIN_CHARGE)
+    async with serving(settings_for(tmp_path)) as http:
+        for rid in (1, 2):
+            await call(http, {"file": file_input(WAV)}, key=KEY_A, rid=rid)
+        result = message(await call(http, {"file": file_input(WAV)}, key=KEY_B, rid=3))["result"]
+        assert result["isError"] is True
+        assert "this account" not in result["content"][0]["text"].lower()
+
+
+@pytest.mark.anyio
+async def test_space_is_freed_only_on_a_confirmed_upload_and_only_from_its_own_account(
+    tmp_path, stdio_settings, monkeypatch
+):
+    """IMPORTANT 2: the account's own oldest upload goes when its new one is confirmed."""
+    monkeypatch.setattr(uploads, "MAX_USER_BYTES", 2 * uploads.MIN_CHARGE)
+    async with serving(settings_for(tmp_path)) as http:
+        theirs = await upload(http, WAV, key=KEY_B)
+        a1 = await upload(http, WAV)
+        a2 = await upload(http, WAV)
+        target, state, arguments = await first(http, WAV)
+        # Asked for, sent, not yet confirmed: nothing has gone.
+        assert (await put(http, target, WAV)).status_code == 200
+        assert board().resolve(a1, "user-a") is not None
+        done = message(await call(http, arguments, state=state, rid=2))["result"]
+        assert done.get("isError") is not True
+        assert board().resolve(a1, "user-a") is None  # the account's oldest
+        assert board().resolve(a2, "user-a") is not None
+        assert board().resolve(theirs, "user-b") is not None
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize("change", ["size 0", "data added", "malformed file"])
+@pytest.mark.parametrize("state_kind", ["made up", "real"])
+async def test_a_second_call_s_state_and_bindings_are_checked_before_its_file(
+    tmp_path, stdio_settings, change, state_kind
+):
+    """MINOR 3: with a requestState, a changed or malformed file is a changed call (-32602)."""
+    async with serving(settings_for(tmp_path)) as http:
+        target, state, arguments = await first(http, WAV)
+        assert (await put(http, target, WAV)).status_code == 200
+        if change == "size 0":
+            changed = {"file": {**arguments["file"], "size": 0}}
+        elif change == "data added":
+            changed = {"file": {**arguments["file"], "data": "AAAA"}}
+        else:
+            changed = {"file": {"id": 1}}
+        sent_state = "nope" if state_kind == "made up" else state
+        answer = await call(http, changed, state=sent_state, rid=2)
+        assert refused_as_bad_state(answer), answer.text
+        # Undeclared, too: the state is checked first.
+        answer = await call(http, changed, state=sent_state, rid=3, capabilities={})
+        assert refused_as_bad_state(answer), answer.text
+
+
+@pytest.mark.anyio
+async def test_an_upload_id_given_as_another_kind_of_id_never_reaches_the_log(
+    tmp_path, stdio_settings, caplog
+):
+    """MINOR 4: refusals don't repeat the value, so the SDK's failure log can't print it."""
+    caplog.set_level(logging.INFO)
+    async with serving(settings_for(tmp_path)) as http:
+        file_id = await upload(http, WAV)
+        attempts = [
+            (tool, {"analysis_id": file_id})
+            for tool in ("audio_features", "tag_audio", "get_lyrics", "generate_samples")
+        ]
+        attempts += [
+            ("pipeline_status", {"pipeline_id": file_id}),
+            ("service_status", {"tool": file_id}),
+            ("check_job", {"job_id": file_id}),
+        ]
+        for tool, arguments in attempts:
+            result = await run_tool(http, tool, arguments)
+            assert result["isError"] is True, tool
+            assert file_id not in json.dumps(result), tool
+    server_records = [r for r in caplog.records if not r.name.startswith("httpx")]
+    assert server_records
+    for record in server_records:
+        assert file_id not in record.getMessage(), record.getMessage()
+
+
+@pytest.mark.parametrize(
+    "raw",
+    ["false", "False", "none", "0", "1", "true", "yes", "no", "on", "disabled", "al", "alll",
+     "offf", "of", "all,user-abc123", "user with spaces", "user/abc123", "*", "''", '"off"',
+     "upload:abc123"],
+)  # fmt: skip
+def test_a_gate_value_that_is_not_off_all_or_user_ids_stops_the_server(raw):
+    """MINOR 5: a mistyped AUDIAL_MCP_CLAUDE_UPLOADS fails startup; it never turns uploads on."""
+    with pytest.raises(ValueError, match="AUDIAL_MCP_CLAUDE_UPLOADS"):
+        remote_mode.remote_settings(
+            host=None,
+            port=None,
+            public_url=None,
+            authorization_server=None,
+            env={"AUDIAL_MCP_CLAUDE_UPLOADS": raw},
+        )
+
+
+def test_the_server_does_not_start_with_a_mistyped_gate(monkeypatch, tmp_path):
+    """MINOR 5: `audial-mcp --http` exits with the error instead of serving."""
+    import uvicorn
+
+    monkeypatch.setattr(uvicorn, "run", lambda app, **kwargs: pytest.fail("it started"))
+    env = {"AUDIAL_MCP_WORK_DIR": str(tmp_path), "AUDIAL_MCP_CLAUDE_UPLOADS": "false"}
+    monkeypatch.setattr(server_mod, "BOOT_ENV", env)
+    with pytest.raises(SystemExit) as stopped:
+        server_mod._serve_http(server_mod._parse_args(["--http"]))
+    assert stopped.value.code == 2
+
+
+def _mpeg_frames(header: bytes, length: int, count: int = 3) -> bytes:
+    return (header + b"\0" * (length - len(header))) * count
+
+
+# MPEG-1 Layer III, 128 kbps, 44.1 kHz, no padding: 144 * 128000 / 44100 = 417 bytes a frame.
+MP3_FRAMES = _mpeg_frames(b"\xff\xfb\x90\x64", 417)
+# ADTS AAC: a 7-byte header whose 13-bit length field says 16 bytes a frame.
+AAC_FRAMES = _mpeg_frames(b"\xff\xf1\x50\x80\x02\x1f\xfc", 16)
+
+
+@pytest.mark.parametrize(
+    "head, kind",
+    [
+        (MP3_FRAMES, "mp3"),
+        (b"ID3\x04\x00\x00\x00\x00\x00\x00" + MP3_FRAMES, "mp3"),
+        # Zero padding between the tag and the first frame is skipped.
+        (b"ID3\x03\x00\x00\x00\x00\x00\x02\0\0" + b"\0" * 20 + MP3_FRAMES, "mp3"),
+        (AAC_FRAMES, "aac"),
+        # An ID3 tag followed by anything but audio is not an MP3.
+        (b"ID3\x04\x00\x00\x00\x00\x00\x00" + b"%PDF-1.7\n" + b"0" * 400, None),
+        (b"ID3\x04\x00\x00\x00\x00\x00\x00" + b"\0" * 600, None),
+        # One frame header and then noise: random bytes that happen to look like a frame.
+        (b"\xff\xfb\x90\x64" + b"\x11" * 413 + b"\x22" * 417, None),
+        (b"\xff\xf1\x50\x80\x02\x1f\xfc" + b"\x11" * 40, None),
+        # ISO media: the M4A family only, by major or compatible brand.
+        (b"\x00\x00\x00\x20ftypM4A \x00\x00\x02\x00M4A mp42isom", "m4a"),
+        (b"\x00\x00\x00\x1cftypmp42\x00\x00\x00\x00mp42isomM4A ", "m4a"),
+        (b"\x00\x00\x00\x18ftypM4B \x00\x00\x00\x00M4B isom", "m4a"),
+        (b"\x00\x00\x00\x18ftypmp42\x00\x00\x00\x00mp42isom", None),  # MP4 video
+        (b"\x00\x00\x00\x14ftypqt  \x00\x00\x00\x00qt  ", None),  # QuickTime
+        (b"\x00\x00\x00\x18ftypisom\x00\x00\x02\x00isomiso2", None),
+    ],
+    ids=["mp3", "id3 mp3", "id3 padding mp3", "aac", "id3 pdf", "id3 zeros", "one mp3 header",
+         "one adts header", "m4a", "mp42 m4a", "m4b", "mp42 video", "quicktime", "isom"],
+)  # fmt: skip
+def test_the_bytes_must_really_be_audio(tmp_path, head, kind):
+    """MINOR 6: no `mp3` for any ID3-tagged bytes, MPEG frames checked, M4A brands only."""
+    path = tmp_path / "f"
+    path.write_bytes(head)
+    assert uploads.sniff(path) == kind
+
+
+@pytest.mark.anyio
+async def test_an_mp4_that_is_not_m4a_is_refused_with_its_own_reason(tmp_path, stdio_settings):
+    video = b"\x00\x00\x00\x18ftypmp42\x00\x00\x00\x00mp42isom" + b"\0" * 64
+    async with serving(settings_for(tmp_path)) as http:
+        target, state, arguments = await first(http, video, name="clip.m4a", mime="audio/mp4")
+        assert (await put(http, target, video)).status_code == 200
+        result = message(await call(http, arguments, state=state, rid=2))["result"]
+        assert result["isError"] is True
+        assert "M4A" in result["content"][0]["text"] and board().stored_count() == 0
+
+
+@pytest.mark.anyio
+async def test_a_copied_upload_is_copied_outside_the_lock(tmp_path, stdio_settings, monkeypatch):
+    """MINOR 7: when a hard link fails, the copy doesn't hold up every other upload call."""
+    seen: list = []
+    fake_analyze(monkeypatch, seen)
+    held: list[bool] = []
+    copy = uploads.shutil.copyfileobj
+
+    def link(*_args, **_kwargs):
+        raise OSError("cross-device link")
+
+    def copyfileobj(src, dst, *args, **kwargs):
+        free = board()._lock.acquire(blocking=False)
+        if free:
+            board()._lock.release()
+        held.append(not free)
+        return copy(src, dst, *args, **kwargs)
+
+    async with serving(settings_for(tmp_path)) as http:
+        file_id = await upload(http, WAV)
+        monkeypatch.setattr(uploads.os, "link", link)
+        monkeypatch.setattr(uploads.shutil, "copyfileobj", copyfileobj)
+        result = await run_tool(http, "analyze", {"file_path": file_id})
+        assert result.get("isError") is not True, result
+    assert held == [False]
+    assert seen and seen[0]["bytes"] == WAV
+
+
+@pytest.mark.anyio
+async def test_a_second_call_before_the_bytes_are_in_uses_up_its_request_state(
+    tmp_path, stdio_settings
+):
+    """One use: a second call that matches its first ends the upload whatever the bytes say, and
+    a write still under way then is refused and leaves nothing behind."""
+    async with serving(settings_for(tmp_path)) as http:
+        target, state, arguments = await first(http, WAV)
+        release = asyncio.Event()
+
+        async def slow():
+            yield WAV[:10]
+            await release.wait()
+            yield WAV[10:]
+
+        headers = {**target["headers"], "content-length": str(len(WAV))}
+        url = target["url"].removeprefix(PUBLIC)
+        writing = asyncio.create_task(http.put(url, content=slow(), headers=headers))
+        await asyncio.sleep(0.05)
+        assert (await put(http, target, WAV)).status_code == 404  # one write at a time
+        early = message(await call(http, arguments, state=state, rid=2))["result"]
+        assert early["isError"] is True and "did not arrive" in early["content"][0]["text"]
+        release.set()
+        assert (await writing).status_code == 404
+        assert refused_as_bad_state(await call(http, arguments, state=state, rid=3))
+        assert list(board().staging.iterdir()) == [] and board().stored_count() == 0
+        # Its place is free again.
+        assert board().pending_count() == 0
