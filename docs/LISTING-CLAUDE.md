@@ -7,6 +7,8 @@ the [review criteria](https://claude.com/docs/connectors/building/review-criteri
 [Anthropic Software Directory Policy](https://support.claude.com/en/articles/13145358-anthropic-software-directory-policy)
 (updated 2026-10-27). `tests/test_listing.py` checks the limits.
 
+> **Status 2026-11-28:** published in the directory (submitted ~20:05 UTC, approved, published ~20:22 UTC, category Productivity). The listing text below is the final state Zach asked for: attaching a file is the way in, a link is the fallback. One-liner edit ("from an attached audio file") in review. File uploads (section 10): host-approval email sent to mcp-review@anthropic.com asking to turn on file transfers for Audial; gate on for the prod test account only. The portal's Test & launch step now asks for up to three use cases, each with an example prompt (reviewers only), plus prerequisites and read/write.
+
 ## 0. Decided: the Claude listing leaves out music and voice generation
 
 The directory policy, section 4, verbatim:
@@ -73,8 +75,8 @@ characters, and no tool takes free-form API requests.
 {
   "server_url": "https://mcp.audialmusic.ai/claude/mcp",
   "name": "Audial",
-  "one_liner": "Split stems, analyse songs, master mixes, turn audio into MIDI and build sample packs and synth presets, from a file you link.",
-  "description": "Audial runs hosted music production tools on your Audial account. Give Claude a direct link to an audio file and ask in plain words; Audial runs the job on its own servers and returns download links that work for 24 hours.\n\nWhat it does:\n- Split a song into stems (vocals, drums, bass and the rest, or an instrumental), optionally retimed or moved to a new key.\n- Analyse a track: tempo, key and loudness in seconds; sections, bars and a tempo map; energy, danceability and loudness per section; genre, instrument and mood tags with a description; and timed lyrics.\n- Master a finished mix, optionally matching a reference track.\n- Turn audio into MIDI, and build a sample pack of one-shots and loops from a track.\n- Turn one isolated sound into an editable preset for Audial Synth (.vital) or Xfer Serum 2.\n\nJobs take from a few seconds to a few minutes. A job that outlasts a reply returns a job id, and Claude checks back for the result. Files up to 100 MB; links must point to the file itself, not to a web or streaming page. Only use audio you have the rights to.",
+  "one_liner": "Split stems, analyse songs, master mixes, turn audio into MIDI and build sample packs and synth presets, from an attached audio file",
+  "description": "Audial runs hosted music production tools on your Audial account. Attach a song, a stem or a single sound to the chat and ask in plain words; Audial runs the job on its own servers and returns download links that work for 24 hours.\n\nWhat it does:\n- Split a song into stems (vocals, drums, bass and the rest, or an instrumental), optionally retimed or moved to a new key.\n- Analyse a track: tempo, key and loudness in seconds; sections, bars and a tempo map; energy, danceability and loudness per section; genre, instrument and mood tags with a description; and timed lyrics.\n- Master a finished mix, optionally matching a reference track.\n- Turn audio into MIDI, and build a sample pack of one-shots and loops from a track.\n- Turn one isolated sound into an editable preset for Audial Synth (.vital) or Xfer Serum 2.\n\nJobs take from a few seconds to a few minutes. A job that outlasts a reply returns a job id, and Claude checks back for the result. Files up to 100 MB: WAV, MP3, AIFF, FLAC, M4A, OGG or AAC audio, and MIDI. A direct link to an audio file works too. Only use audio you have the rights to.",
   "categories": ["Media", "Productivity"],
   "documentation_url": "https://audialmusic.ai/integrations/mcp-server",
   "privacy_policy_url": "https://audialmusic.ai/legal/privacy",
