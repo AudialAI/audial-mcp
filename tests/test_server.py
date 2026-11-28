@@ -425,6 +425,26 @@ async def test_resynthesis_tools_rule_out_loops_for_the_model(client):
         assert "Not for loops" in tools[name].description
 
 
+@pytest.mark.anyio
+async def test_segment_says_how_a_loop_gets_its_tempo(client):
+    """The SDK's wording (audial.segment): assumed from the length, else the measured tempo."""
+    tools = {t.name: t for t in (await client.list_tools()).tools}
+    description = " ".join(tools["segment"].description.split())
+    assert (
+        "Its tempo is assumed from the clip's length as a whole number of bars (1, 2, 4, 8 or 16). "
+        "If no whole-bar tempo lines up, for example an excerpt not cut on the bar, the measured "
+        "tempo is used."
+    ) in description
+    assert 'structure "loop"' in description and "mode_source" not in description
+
+
+@pytest.mark.anyio
+async def test_generate_samples_offers_drum_loops_from_a_loop(client):
+    tools = {t.name: t for t in (await client.list_tools()).tools}
+    description = " ".join(tools["generate_samples"].description.split())
+    assert "short loop" in description and "drum_loops/" in description
+
+
 def test_every_release_file_names_the_same_version():
     root = Path(__file__).resolve().parent.parent
     version = re.search(r'^version = "(.+)"', (root / "pyproject.toml").read_text(), re.M)[1]
