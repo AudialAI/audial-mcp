@@ -25,6 +25,7 @@ from audial.api.exceptions import AudialAuthError, AudialError
 from audial.utils import config as sdk_config
 from mcp.server import MCPServer
 from mcp.server.auth.provider import TokenVerifier
+from mcp.server.caching import CacheHint
 from mcp.server.mcpserver import Context
 from mcp.server.mcpserver.exceptions import ToolError
 from mcp.server.mcpserver.tools import Tool
@@ -34,6 +35,7 @@ from starlette.applications import Starlette
 
 from audial_mcp import BOOT_ENV, __version__, plain
 from audial_mcp import remote as remote_mode
+from audial_mcp import uploads as uploads_mode
 from audial_mcp.config import (
     SIGN_IN_WAIT_S,
     ConfigError,
@@ -1945,7 +1947,8 @@ def create_http_app(
     endpoints = [
         remote_mode.Endpoint(remote_mode.MCP_PATH, _remote_server(settings)),
         remote_mode.Endpoint(
-            remote_mode.CLAUDE_MCP_PATH, _remote_server(settings, omit=CLAUDE_OMITTED_TOOLS)
+            remote_mode.CLAUDE_MCP_PATH,
+            _remote_server(settings, omit=CLAUDE_OMITTED_TOOLS, uploads=remote.uploads),
         ),
     ]
     return remote_mode.build_app(remote, endpoints, verifier)
@@ -1953,11 +1956,38 @@ def create_http_app(
 
 class _RemoteServer(MCPServer):
     """The remote `MCPServer`: each tool call knows whether ChatGPT is the caller, and which
-    tools the endpoint leaves out (a tool it leaves out is unknown to it, like any other)."""
+    tools the endpoint leaves out (a tool it leaves out is unknown to it, like any other).
 
-    def __init__(self, *args: Any, omit: frozenset[str] = frozenset(), **kwargs: Any):
+    With `uploads` (the Claude endpoint), it also serves Claude's file uploads to the accounts
+    the board's gate names: `upload_file` is listed to them, its calls are answered by the
+    board, and `server/discover` advertises the extension (`UploadBoard.serve_on`). To anyone
+    else, and to everyone while the gate is off, `upload_file` is unknown like any other tool.
+    """
+
+    def __init__(
+        self,
+        *args: Any,
+        omit: frozenset[str] = frozenset(),
+        uploads: uploads_mode.UploadBoard | None = None,
+        upload_meta: dict[str, Any] | None = None,
+        **kwargs: Any,
+    ):
+        if uploads is not None:
+            # The tool list differs by account (the upload gate), so on 2026-07-28 it says so:
+            # private to the token that asked for it, and stale at once.
+            kwargs["cache_hints"] = {"tools/list": CacheHint(ttl_ms=0, scope="private")}
         super().__init__(*args, **kwargs)
         self.omit = omit
+        self.uploads = uploads if uploads is not None and uploads.gate.on else None
+        if self.uploads is not None:
+            self._upload_tool = self.uploads.tool(meta=upload_meta)
+            self.uploads.serve_on(self._lowlevel_server)
+
+    async def list_tools(self) -> list[Any]:
+        tools = await super().list_tools()
+        if self.uploads is not None and self.uploads.visible_to(uploads_mode.caller_id()):
+            tools.append(self._upload_tool)
+        return tools
 
     async def call_tool(self, name: str, arguments: dict[str, Any], context: Any = None) -> Any:
         token = _omitted_tools.set(self.omit)
@@ -1969,11 +1999,15 @@ class _RemoteServer(MCPServer):
 
 
 def _remote_server(
-    settings: remote_mode.RemoteSettings, *, omit: frozenset[str] = frozenset()
+    settings: remote_mode.RemoteSettings,
+    *,
+    omit: frozenset[str] = frozenset(),
+    uploads: uploads_mode.UploadBoard | None = None,
 ) -> MCPServer:
     """A remote endpoint's own `MCPServer`: copies of the shared tools, plus `check_job`.
 
     `omit` names tools it neither lists nor runs (`CLAUDE_OMITTED_TOOLS` for /claude/mcp).
+    `uploads` (the Claude endpoint only) adds `upload_file` for the accounts its gate names.
     Building it changes nothing in this process; `create_http_app` is what switches to remote
     mode.
     """
@@ -1982,12 +2016,19 @@ def _remote_server(
         for tool in mcp._tool_manager.list_tools()  # noqa: SLF001 (the Tool objects, not wire copies)
         if tool.name not in LOCAL_ONLY_TOOLS and tool.name not in omit
     ]
+    security = (
+        {"securitySchemes": [{"type": "oauth2", "scopes": [remote_mode.OAUTH_SCOPE]}]}
+        if settings.authorization_server
+        else None
+    )
     server = _RemoteServer(
         "audial",
         instructions=_remote_instructions(settings, omit),
         version=__version__,
         tools=tools,
         omit=omit,
+        uploads=uploads,
+        upload_meta=security,
     )
     server.add_tool(
         check_job,
@@ -2001,11 +2042,7 @@ def _remote_server(
         annotations=ToolAnnotations(
             read_only_hint=True, destructive_hint=False, open_world_hint=False, idempotent_hint=True
         ),
-        meta=(
-            {"securitySchemes": [{"type": "oauth2", "scopes": [remote_mode.OAUTH_SCOPE]}]}
-            if settings.authorization_server
-            else None
-        ),
+        meta=security,
     )
     return server
 
@@ -2101,9 +2138,18 @@ def _serve_http(args: argparse.Namespace) -> None:
         log.error("configuration error; every tool call will return it: %s", _startup_error)
     app = create_http_app(settings)
     log.info("audial-mcp %s over streamable HTTP: %s", __version__, remote_mode.describe(settings))
-    # No access log: it would write each download link (whose folder name is its secret) and
-    # each caller's address to the host's logs. The server logs what it does itself.
-    uvicorn.run(app, host=settings.host, port=settings.port, log_level="info", access_log=False)
+    # No access log: it would write each download link (whose folder name is its secret), each
+    # upload link (whose token is its only authorization) and each caller's address to the
+    # host's logs. The server logs what it does itself, and uvicorn's loggers are filtered so an
+    # upload token never shows even if the access log is turned on.
+    uvicorn.run(
+        app,
+        host=settings.host,
+        port=settings.port,
+        log_level="info",
+        access_log=False,
+        log_config=uploads_mode.uvicorn_log_config(),
+    )
 
 
 if __name__ == "__main__":

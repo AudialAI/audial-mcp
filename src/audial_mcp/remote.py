@@ -15,7 +15,10 @@ ways:
 - **Files arrive as links.** A remote caller has no files on this machine, so every file
   argument is an https URL (or a file object a client such as ChatGPT attaches, which carries
   one). The server downloads it into a private folder for the job, refusing anything that is
-  not a public https address, and deletes it when the job ends. Local paths are refused.
+  not a public https address, and deletes it when the job ends. Local paths are refused. On
+  /claude/mcp, for the accounts `AUDIAL_MCP_CLAUDE_UPLOADS` names, a file attached in Claude
+  can be uploaded to this server first (`audial_mcp.uploads`); its `upload:...` id then takes
+  the place of a link, for the same account only.
 - **Results leave as links.** Each job's output folder gets an unguessable name, and its files
   are served at `<public url>/files/<folder>/<name>` until they expire (24 h by default).
 - **Long jobs outlive the call.** ChatGPT ends a tool call after about a minute, so a job runs
@@ -65,6 +68,13 @@ from starlette.responses import FileResponse, JSONResponse, PlainTextResponse, R
 from starlette.routing import Route
 
 from audial_mcp import __version__
+from audial_mcp.uploads import (
+    ID_PREFIX,
+    UPLOADS_PATH,
+    UploadBoard,
+    UploadGate,
+    parse_gate,
+)
 from audial_mcp.validation import ValidationError
 
 log = logging.getLogger("audial_mcp")
@@ -149,6 +159,8 @@ class RemoteSettings:
     # How much the results may take on disk before the oldest go early; None for no cap. On a
     # host whose disk is small and replaced when full (App Platform: 4 GiB), set it.
     max_results_bytes: int | None = None
+    # Who gets `upload_file` on /claude/mcp (Claude's file uploads): nobody by default.
+    claude_uploads: UploadGate = UploadGate()
 
 
 def remote_settings(
@@ -193,6 +205,7 @@ def remote_settings(
         wait_s=wait,
         domain_challenge=(env.get("AUDIAL_MCP_DOMAIN_CHALLENGE") or "").strip() or None,
         max_results_bytes=cap if cap_mb else None,
+        claude_uploads=parse_gate(env.get("AUDIAL_MCP_CLAUDE_UPLOADS")),
     )
 
 
@@ -486,6 +499,10 @@ def install_sdk_credentials() -> Callable[[], None]:
 _inputs_dir: contextvars.ContextVar[Path | None] = contextvars.ContextVar(
     "audial_mcp_inputs_dir", default=None
 )
+# The files uploaded to this server (see `use_inputs`), for `fetch` to resolve an upload id.
+_upload_board: contextvars.ContextVar[UploadBoard | None] = contextvars.ContextVar(
+    "audial_mcp_upload_board", default=None
+)
 
 
 def file_arg(value: Any) -> Any:
@@ -586,6 +603,10 @@ def fetch(
 
     Blocking: call it from a worker thread. Redirects are followed by hand so that every hop
     is checked against `_check_public_host`, and the download stops at `max_bytes`.
+
+    An upload id (`upload:...`, from /claude/mcp's `upload_file`) in place of the link is the
+    file uploaded to this server, for the account that uploaded it; for any other it does not
+    exist. Every tool's file arguments come here, so each one takes an id.
     """
     folder = _inputs_dir.get()
     if folder is None:
@@ -593,6 +614,11 @@ def fetch(
     if not isinstance(value, str):
         raise ValidationError(f"Give the {label} as an https link or an attached file.")
     url, hints = _hints(value.strip())
+    if url.startswith(ID_PREFIX):
+        board, access = _upload_board.get(), caller()
+        if board is None:
+            raise ValidationError("There is no uploaded file with that id for this account.")
+        return board.materialize(url, access.subject if access else None, folder, kinds, label)
     url = _check_url(url)
     with requests.Session() as session:
         for _ in range(MAX_REDIRECTS + 1):
@@ -852,6 +878,8 @@ class Remote:
     saved_settings: Any = None
     # The token verifier in use (see `forget`).
     verifier: Any = None
+    # Files uploaded from Claude (/claude/mcp's `upload_file`), until they expire.
+    uploads: UploadBoard | None = None
 
     def forget(self, token: str | None) -> None:
         """The API refused `token`: stop trusting it, so the next request gets a 401."""
@@ -883,6 +911,13 @@ class Remote:
             results=results,
             inputs_root=inputs.resolve(),
             jobs=JobBoard(settings.results_ttl_s),
+            # Uploaded files last as long as results do.
+            uploads=UploadBoard(
+                work / "uploads",
+                settings.public_url,
+                settings.results_ttl_s,
+                settings.claude_uploads,
+            ),
         )
 
     def open_inputs(self) -> Path:
@@ -895,9 +930,11 @@ class Remote:
     def use_inputs(self, folder: Path) -> Iterator[Path]:
         """Make `fetch` download into `folder` (also from worker threads started inside)."""
         token = _inputs_dir.set(folder)
+        board = _upload_board.set(self.uploads)
         try:
             yield folder
         finally:
+            _upload_board.reset(board)
             _inputs_dir.reset(token)
 
     def close_inputs(self, folder: Path) -> None:
@@ -960,6 +997,10 @@ def build_app(remote: Remote, endpoints: Sequence[Endpoint], verifier: TokenVeri
         Route(f"{FILES_PATH}/{{folder}}", serve, methods=methods),
         Route(f"{FILES_PATH}/{{folder}}/{{path:path}}", serve, methods=methods),
     ]
+    if remote.uploads is not None and remote.uploads.gate.on:
+        # Where Anthropic's servers PUT a file attached in Claude. A plain route: the token in
+        # the path is its authorization, not the caller's MCP sign-in.
+        routes.append(Route(f"{UPLOADS_PATH}/{{token}}", remote.uploads.receive, methods=["PUT"]))
     if settings.domain_challenge:
         # Publishing an app in ChatGPT starts with proving the server's origin is ours: the
         # submission portal gives a token, and the origin serves it here as plain text.
@@ -1021,5 +1062,6 @@ def describe(settings: RemoteSettings) -> str:
             "listen": f"{settings.host}:{settings.port}",
             "auth": auth,
             "results_ttl_s": settings.results_ttl_s,
+            "claude_uploads": settings.claude_uploads.describe(),
         }
     )

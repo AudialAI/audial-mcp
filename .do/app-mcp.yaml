@@ -104,6 +104,15 @@ services:
       - key: AUDIAL_MCP_WAIT_S
         value: "40"
         scope: RUN_TIME
+      # Claude's file uploads on /claude/mcp (upload_file, and PUT /claude/uploads/<token>):
+      # "off" shows the tool to nobody; Audial user ids, comma-separated, show it to those
+      # accounts; "all" to everyone. Claude only sends files once Anthropic has approved the
+      # host mcp.audialmusic.ai for the directory listing (docs/LISTING-CLAUDE.md section 10).
+      # Uploads use this instance's disk (up to 1 GiB, 300 MiB per account, kept 24 h like
+      # results), which is why the results cap above leaves room.
+      - key: AUDIAL_MCP_CLAUDE_UPLOADS
+        value: "off"
+        scope: RUN_TIME
       # OpenAI's domain verification, at submission: paste the portal's token as the value of
       # AUDIAL_MCP_DOMAIN_CHALLENGE (in the App Platform console, or here before an update).
       # The server then serves it at /.well-known/openai-apps-challenge. Not a secret.
