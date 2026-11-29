@@ -259,7 +259,10 @@ async def test_segment_is_described_as_the_fast_analysis_it_now_is(client):
     """Analysis needs only the mix: no stems first, and about half a minute."""
     described = {t.name: t.description for t in (await client.list_tools()).tools}
     description = described["segment"]
-    assert description.startswith("Find song sections, tempo and bars (about half a minute).")
+    assert description.startswith(
+        "Find the sections, tempo and bars of a song or a loop of 30 s or less "
+        "(about half a minute)."
+    )
     assert "no stems needed" in description and "analysis_id" in description
     for stale in ("splits stems", "few minutes", "pipeline"):
         assert stale not in description.lower(), stale

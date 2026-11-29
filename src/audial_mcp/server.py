@@ -940,7 +940,8 @@ async def segment(
         Field(
             description=(
                 "Genre hint for the section names, e.g. 'Tech House', 'Pop' or 'Drum N Bass' "
-                "(a name Audial does not know returns the list)."
+                "(a name Audial does not know returns the list). Not used for a loop "
+                "(its one section is LOOP)."
             )
         ),
     ] = None,
@@ -950,7 +951,7 @@ async def segment(
             description=(
                 "true: dance section names (INTRO, UP, CHORUS, DOWN, OUTRO); false: song "
                 "section names (INTRO, VERSE, UP, CHORUS, OUTRO). Default: from the genre, "
-                "else from the audio."
+                "else from the audio. Not used for a loop (its one section is LOOP)."
             )
         ),
     ] = None,
@@ -966,15 +967,21 @@ async def segment(
         ),
     ] = None,
 ) -> JobResult:
-    """Find song sections, tempo and bars (about half a minute).
+    """Find the sections, tempo and bars of a song or a loop of 30 s or less (about half a minute).
 
-    Use for song structure. Send the mix: no stems needed, and it counts as one run.
+    Use for song structure, or to find a loop's tempo and length in bars. Send the mix:
+    no stems needed, and it counts as one run. A clip of 30 s or less is a loop, by its
+    length alone: the result has structure "loop" and one section labelled LOOP. Its tempo
+    is assumed from the clip's length as a whole number of bars (1, 2, 4, 8 or 16). If no
+    whole-bar tempo lines up, for example an excerpt not cut on the bar, the measured tempo
+    is used. A loop's grid also holds the downbeat at the clip end, so its length in bars is
+    sections[0].bars. A clip under 1.5 s is refused (AUDIO_INVALID).
     `metadata.analysis` is the analysis (format 5; every time in seconds): `bpm`,
     `time_signature`, `key` and `camelot` (null when no key was found), `structure` ("dance"
-    or "song" section names), `bar1` (the first downbeat), `lead_in` (the time before bar 1,
-    or null), `sections` (label, start, end, start_bar, bars, fills: drum fill times) and a
-    tempo map. Beats and bars are not listed one by one: `grid` describes them -- where each
-    constant-tempo piece starts, its BPM, and its bar and beat. Every beat time is
+    or "song" section names, or "loop"), `bar1` (the first downbeat), `lead_in` (the time
+    before bar 1, or null), `sections` (label, start, end, start_bar, bars, fills: drum fill
+    times) and a tempo map. Beats and bars are not listed one by one: `grid` describes them --
+    where each constant-tempo piece starts, its BPM, and its bar and beat. Every beat time is
     start + k * 60 / bpm, and most tracks have one piece. The `analysis_id` it returns adds
     audio_features, tag_audio, get_lyrics or generate_samples to this analysis without another
     run. For tempo and key alone, analyze is quicker.
@@ -1108,9 +1115,11 @@ async def generate_samples(
     ] = None,
     genre: Annotated[str | None, Field(description="Genre hint.")] = None,
 ) -> JobResult:
-    """Extract a sample pack (one-shots and loops) from a track.
+    """Extract a sample pack (one-shots and loops) from a finished track or a short loop.
 
-    Use when the user wants drum hits or loops taken from a finished track. With the
+    Use when the user wants drum hits or loops taken from a finished track, or a loop split into
+    its drums, bass and melody. From a loop (30 s or less) the pack also has drum loops under
+    `drum_loops/` (drum_loop_Loop_1_{16,8,4,1}beat). With the
     analysis_id from segment, the pack is built from that analysis's sections and the stems
     Audial made for it: nothing is uploaded and it is included in the analysis's run (right
     after a new analysis it waits a few minutes for the stems). With file_path it runs the
