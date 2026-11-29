@@ -9,7 +9,12 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
+      # The hosted server's Python (.do/remote.Dockerfile, python:3.12-slim). Python 3.13+ strips
+      # docstring indentation, so the tool descriptions it serves differ by whitespace and the
+      # byte-for-byte tools/list goldens fail; the runner's own Python became 3.14 by 2026-11-29.
       - uses: astral-sh/setup-uv@v5
+        with:
+          python-version: "3.12"
       - run: uv sync --group dev && uv run pytest -q
       # A tag that disagrees with pyproject.toml would publish a version nobody asked for,
       # and PyPI versions cannot be replaced. Stop before the build, not after.
