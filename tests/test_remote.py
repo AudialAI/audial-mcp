@@ -780,7 +780,9 @@ async def test_a_job_past_its_deadline_is_reported_as_timed_out(
     try:
         async with serving(settings_for(tmp_path, AUDIAL_MCP_WAIT_S="3")) as app:
             async with connect(app, KEY_A) as (client, _):
-                result = await client.call_tool("master", {"file_path": attached()})
+                result = await client.call_tool(
+                    "master", {"file_path": attached(), "reference_file": attached()}
+                )
                 assert result.is_error and "did not finish within" in result.content[0].text
     finally:
         release.set()
@@ -866,13 +868,14 @@ async def test_chatgpt_is_told_plainly_that_the_account_has_no_runs_left(
         async with connect(app, KEY_A) as (client, _):
             chatgpt = await client.call_tool("stem_split", args, meta=CHATGPT_META)
             assert error_text(chatgpt) == plain.NO_RUNS_LEFT
-            text = error_text(await client.call_tool("master", args, meta=CHATGPT_META))
+            master_args = {**args, "reference_file": attached()}
+            text = error_text(await client.call_tool("master", master_args, meta=CHATGPT_META))
             assert "this month's runs" in text and "http" not in text
             assert not any(word in text.lower() for word in SALES_WORDS), text
             # The same calls from a client that is not ChatGPT keep the remote wording.
             claude = await client.call_tool("stem_split", args)
             assert error_text(claude) == REMOTE_SUBSCRIPTION_REQUIRED
-            other = await client.call_tool("master", args)
+            other = await client.call_tool("master", master_args)
             assert error_text(other).startswith("Monthly API limit reached")
         # ChatGPT's user agent alone is enough, in case a call comes without `_meta`.
         ua = {"User-Agent": "openai-mcp/1.0.0"}

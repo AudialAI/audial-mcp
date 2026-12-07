@@ -1055,6 +1055,13 @@ async def get_lyrics(
     return await _addon(ctx, "get_lyrics", "lyrics", analysis_id, file_path, _lyrics_metadata)
 
 
+MASTER_NEEDS_REFERENCE = (
+    "Mastering matches the mix to a reference track, so it needs one. Ask the user for a finished,"
+    " mastered song in a similar style (attached, or a direct link to the file) and pass it as"
+    " reference_file."
+)
+
+
 @mcp.tool(title="Master a track", annotations=JOB)
 async def master(
     ctx: Context,
@@ -1078,15 +1085,15 @@ async def master(
     relay = ProgressRelay()
 
     def plan() -> tuple[str, Callable[[Path], Any]]:
+        # Audial's mastering matches the mix to a reference track and cannot run without one: the
+        # API answered 500 after the upload (2026-12-07). Say so before anything is sent.
+        if not reference_file:
+            raise ValidationError(MASTER_NEEDS_REFERENCE)
         src = _file(file_path, AUDIO_EXTENSIONS, "audio file")
-        ref = (
-            _file(reference_file, AUDIO_EXTENSIONS, "reference audio file")
-            if reference_file
-            else None
-        )
+        ref = _file(reference_file, AUDIO_EXTENSIONS, "reference audio file")
         return slugify(src.stem), lambda out: audial.master(
             file_path=str(src),
-            reference_file=str(ref) if ref else None,
+            reference_file=str(ref),
             results_folder=str(out),
             on_progress=relay.on_progress,
         )
