@@ -66,7 +66,7 @@ page. A key set this way takes priority over a saved sign-in.
 | `audio_features` | Energy, danceability and loudness for the song and each section, plus the key, mode and tatum |
 | `tag_audio` | Genres, instruments and moods for the mix and each part, plus a written description |
 | `get_lyrics` | Lyrics as timed lines, and when the vocal starts (word timings in the saved file) |
-| `master` | Mastering, optionally matched to a reference |
+| `master` | Mastering, matched to a reference track |
 | `generate_samples` | Sample pack from an analysis, or from a file in one call |
 | `generate_midi` | Audio to MIDI |
 | `generate_music` | Text to music, covers, remixes, lego and understand with the Audial music model |
@@ -103,8 +103,10 @@ takes a `file_path` instead, and then runs `segment` on it first.
 - If a tool analysed a file and the next step failed or timed out, the error gives the new
   `analysis_id`: call the tool again with it, rather than with the file.
 
-An analysis counts as one run. Everything you add to it (features, tags, lyrics, a sample pack)
-is included.
+Every job counts as one run except `analyze` (tempo and key), which never counts. Each add-on
+on an analysis (features, tags, lyrics, a sample pack) counts as one run too. On an account's
+free runs, an analysis and everything added to it count once. A call refused before the job
+starts does not count.
 
 `generate_samples` on a file runs as an Audial *pipeline*: it prepares the track (analysis and
 stems together), then builds the pack, as one job. Each step is reported as it starts and

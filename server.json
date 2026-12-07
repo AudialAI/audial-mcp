@@ -3,7 +3,7 @@
   "name": "io.github.AudialAI/audial-mcp",
   "title": "Audial",
   "description": "Audial audio tools: stems, song analysis, tags, lyrics, mastering, sample packs, MIDI, music, vocals",
-  "version": "0.11.2",
+  "version": "0.11.3",
   "repository": {
     "url": "https://github.com/AudialAI/audial-mcp",
     "source": "github"
@@ -27,7 +27,7 @@
       "registryType": "pypi",
       "registryBaseUrl": "https://pypi.org",
       "identifier": "audial-mcp",
-      "version": "0.11.2",
+      "version": "0.11.3",
       "runtimeHint": "uvx",
       "transport": {
         "type": "stdio"
