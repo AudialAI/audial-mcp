@@ -15,13 +15,14 @@ import webbrowser
 from collections.abc import Callable, Sequence
 from dataclasses import replace
 from pathlib import Path
-from typing import Annotated, Any
+from typing import Annotated, Any, Literal
 
 import anyio
 import audial
 from audial.api import device_login
 from audial.api.constants import STATUS_FUNCTIONS
 from audial.api.exceptions import AudialAuthError, AudialError
+from audial.functions.segment import VALID_GENRES
 from audial.utils import config as sdk_config
 from mcp.server import MCPServer
 from mcp.server.auth.provider import TokenVerifier
@@ -69,10 +70,11 @@ INSTRUCTIONS = (
     "file) by id. Audial's workers scale to zero, so the first job after an idle period "
     "spends extra time starting one: that shows up as a 'Warming up the machine' progress "
     "line, worth relaying to the user as the reason for the wait; service_status says in "
-    "advance which tools are warm. An analysis counts as one run and everything added to it "
-    "is included; every other job but analyze counts as one run; a failed run does not "
-    "count. Accounts without a subscription get a small free allowance and then need a "
-    "subscription: relay the error text if one is returned. "
+    "advance which tools are warm. Every job except analyze counts as one run, and so does "
+    "each add-on (audio_features, tag_audio, get_lyrics, generate_samples) on an analysis; "
+    "on an account's free runs, an analysis and its add-ons count once. A call refused "
+    "before the job starts does not count. Accounts without a subscription get a small free "
+    "allowance and then need a subscription: relay the error text if one is returned. "
     "No API key is needed: if the user is not signed in, the first tool call "
     "opens a sign-in page in their browser and continues once they approve. If a tool instead "
     "returns a sign-in link, give the user that link and the code, and retry when they say "
@@ -343,8 +345,9 @@ def _analysis_note(tool: str, raw: Any) -> str:
     if tool == "segment":
         others = ", ".join(ADDON_TOOLS[:-1]) + f" or {ADDON_TOOLS[-1]}"
         return (
-            f" analysis_id: {analysis_id}. Pass it to {others} to add to this analysis; that "
-            "uploads nothing and does not count as another run."
+            f" analysis_id: {analysis_id}. Pass it to {others} to add to this analysis "
+            "without uploading again. Each add-on counts as one run (on an account's free "
+            "runs it comes with the analysis)."
         )
     note = f" analysis_id: {analysis_id} (reuse it for the other add-ons)."
     if tool == "get_lyrics" and raw.get("lines") == [] and raw.get("vocal_start") is None:
@@ -715,8 +718,7 @@ AnalysisId = Annotated[
     Field(
         description=(
             "The analysis_id a segment result returned (in its metadata and summary). Reuses "
-            "that analysis: nothing is uploaded and it does not count as another run. Give "
-            "this or file_path."
+            "that analysis, so nothing is uploaded or analysed again. Give this or file_path."
         )
     ),
 ]
@@ -931,17 +933,23 @@ async def analyze(ctx: Context, file_path: FilePath) -> JobResult:
     return await _execute(ctx, "analyze", plan, relay=relay)
 
 
+# The genres Audial's analysis and sample packs accept, as the SDK checks them. Listed in the
+# schema so the model picks one or leaves it out: given free text, assistants passed "Funk",
+# "Hip Hop" and "French hip-hop" and got an error back (9 calls, 2026-11-29 to 2026-12-06).
+GenreName = Literal[tuple(VALID_GENRES)]  # type: ignore[valid-type]
+
+
 @mcp.tool(title="Segment audio", annotations=JOB)
 async def segment(
     ctx: Context,
     file_path: FilePath,
     genre: Annotated[
-        str | None,
+        GenreName | None,
         Field(
             description=(
-                "Genre hint for the section names, e.g. 'Tech House', 'Pop' or 'Drum N Bass' "
-                "(a name Audial does not know returns the list). Not used for a loop "
-                "(its one section is LOOP)."
+                "Genre hint for the section names, one of the listed values. Leave it out "
+                "when the track's genre is not one of them: the sections are then named from "
+                "the audio. Not used for a loop (its one section is LOOP)."
             )
         ),
     ] = None,
@@ -1005,15 +1013,15 @@ async def audio_features(
 ) -> JobResult:
     """Measure energy, danceability and loudness for the song and each section, plus the key, mode and tatum.
 
-    Give the analysis_id from segment: nothing is uploaded and it is included in that analysis's
-    run. A file_path runs segment first (one run). Needs no stems, so it can run straight after
-    segment. Energy and danceability run 0-1: energy reflects loudness, rhythmic activity and
-    low end; danceability, how strong and regular the beat is. Both are measured per section,
-    so a drop reads higher than its breakdown. `loudness_lufs` is integrated loudness in LUFS.
-    The values are in `metadata`: `key` and `camelot`, `features` (energy, danceability,
-    loudness_lufs, mode, mode_confidence, tatum) and `sections` (label, start, end, energy,
-    danceability, loudness_lufs); null means not measured. They are saved to the results
-    folder.
+    Give the analysis_id from segment: nothing is uploaded again. Counts as one run (on an account's
+    free runs it comes with the analysis); a file_path runs segment first, one more run. Needs no
+    stems, so it can run straight after segment. Energy and danceability run 0-1: energy reflects
+    loudness, rhythmic activity and low end; danceability, how strong and regular the beat is. Both
+    are measured per section, so a drop reads higher than its breakdown. `loudness_lufs` is
+    integrated loudness in LUFS. The values are in `metadata`: `key` and `camelot`, `features`
+    (energy, danceability, loudness_lufs, mode, mode_confidence, tatum) and `sections` (label,
+    start, end, energy, danceability, loudness_lufs); null means not measured. They are saved to the
+    results folder.
     """  # noqa: E501 (the first line is the bundle manifest's text, word for word)
     return await _addon(ctx, "audio_features", "audio_features", analysis_id, file_path, _as_dict)
 
@@ -1026,12 +1034,13 @@ async def tag_audio(
 ) -> JobResult:
     """Tag a track: genres, instruments and moods for the mix and each part, plus a written description.
 
-    Give the analysis_id from segment: nothing is uploaded and it is included in that analysis's
-    run. A file_path runs segment first (one run). Tags read the track's stems, which Audial
-    makes automatically after each analysis: right after a new analysis this waits for them (a
-    few minutes). The tags are in `metadata`: `genres`, `instruments` and `moods` of the mix,
-    `stems` (drums, bass, melody, vocals: each {instruments, moods}, or {silent: true} when
-    that part is silent) and `description`. They are saved to the results folder.
+    Give the analysis_id from segment: nothing is uploaded again. Counts as one run (on an account's
+    free runs it comes with the analysis); a file_path runs segment first, one more run. Tags read
+    the track's stems, which Audial makes automatically after each analysis: right after a new
+    analysis this waits for them (a few minutes). The tags are in `metadata`: `genres`,
+    `instruments` and `moods` of the mix, `stems` (drums, bass, melody, vocals: each {instruments,
+    moods}, or {silent: true} when that part is silent) and `description`. They are saved to the
+    results folder.
     """  # noqa: E501 (the first line is the bundle manifest's text, word for word)
     return await _addon(ctx, "tag_audio", "tags", analysis_id, file_path, _as_dict)
 
@@ -1044,12 +1053,12 @@ async def get_lyrics(
 ) -> JobResult:
     """Transcribe a track's lyrics as timed lines.
 
-    Give the analysis_id from segment: nothing is uploaded and it is included in that analysis's
-    run. A file_path runs segment first (one run). Lyrics read the vocal stem, which Audial makes
-    automatically after each analysis: right after a new analysis this waits for it (a few
-    minutes). `metadata.lines` has one {start, end, text} per line in seconds on the track's
-    timeline, and `vocal_start` when the vocal starts. Word timings ([word, start, end]) are
-    in the saved lyrics.json. A track without vocals comes back with no lines and
+    Give the analysis_id from segment: nothing is uploaded again. Counts as one run (on an account's
+    free runs it comes with the analysis); a file_path runs segment first, one more run. Lyrics read
+    the vocal stem, which Audial makes automatically after each analysis: right after a new analysis
+    this waits for it (a few minutes). `metadata.lines` has one {start, end, text} per line in
+    seconds on the track's timeline, and `vocal_start` when the vocal starts. Word timings ([word,
+    start, end]) are in the saved lyrics.json. A track without vocals comes back with no lines and
     `vocal_start` null.
     """
     return await _addon(ctx, "get_lyrics", "lyrics", analysis_id, file_path, _lyrics_metadata)
@@ -1071,15 +1080,17 @@ async def master(
         FileArg,
         Field(
             description=(
-                "Optional reference track whose loudness and tone the master should match."
+                "Required: a reference track, a finished and mastered song in a similar style, "
+                "whose loudness and tone the master should match."
             )
         ),
     ] = None,
 ) -> JobResult:
-    """Master a mix, optionally matching a reference track.
+    """Master a mix to match a reference track.
 
-    Use for a finished stereo mix, not for separate stems. Pass a reference track when the user
-    names one. Takes a few minutes and counts as one run. The master goes to a new results
+    Use for a finished stereo mix, not for separate stems. Needs reference_file: a finished,
+    mastered song in a similar style; if the user has not given one, ask for it before calling.
+    Takes a few minutes and counts as one run. The master goes to a new results
     folder; the source is unchanged.
     """
     relay = ProgressRelay()
@@ -1120,7 +1131,10 @@ async def generate_samples(
         list[str] | None,
         Field(description="Which components to sample, e.g. ['drums', 'bass']."),
     ] = None,
-    genre: Annotated[str | None, Field(description="Genre hint.")] = None,
+    genre: Annotated[
+        GenreName | None,
+        Field(description="Genre hint, one of the listed values; leave it out otherwise."),
+    ] = None,
 ) -> JobResult:
     """Extract a sample pack (one-shots and loops) from a finished track or a short loop.
 
@@ -1128,8 +1142,9 @@ async def generate_samples(
     its drums, bass and melody. From a loop (30 s or less) the pack also has drum loops under
     `drum_loops/` (drum_loop_Loop_1_{16,8,4,1}beat). With the
     analysis_id from segment, the pack is built from that analysis's sections and the stems
-    Audial made for it: nothing is uploaded and it is included in the analysis's run (right
-    after a new analysis it waits a few minutes for the stems). With file_path it runs the
+    Audial made for it: nothing is uploaded again, and it counts as one run (on an account's
+    free runs it comes with the analysis); right after a new analysis it waits a few minutes
+    for the stems. With file_path it runs the
     `sample-pack` pipeline: prepares the track (analysis and stems together), then builds the
     pack; one call, counted as one run, each step reported as it starts and finishes. If that
     call times out the job keeps running: pipeline_status finds it. Samples go to a new
