@@ -356,12 +356,67 @@ def test_each_thread_sees_its_own_caller(sdk_credentials):
     assert seen == {KEY_A: "user-a", KEY_B: "user-b"}
 
 
+class _UploadSeen(Exception):
+    """Stops the SDK function once its upload thread has shown whose credentials it holds."""
+
+
+def _proxy_recording(seen: list):
+    class Proxy:
+        def __init__(self, api_key=None):
+            pass
+
+        def create_execution(self, exe_type):
+            return {"exeId": "exe-1"}
+
+        def upload_file(self, path):
+            # The upload runs on the SDK's own worker thread (a ThreadPoolExecutor in master and
+            # generate_midi). The real proxy builds its headers here, so this is where a thread
+            # that lost the caller fails with "No user ID available for this API key".
+            try:
+                seen.append(sdk_auth.get_auth_headers()["x-user-id"])
+            except AudialAuthError:
+                seen.append(None)
+            raise _UploadSeen()
+
+    return Proxy
+
+
+@pytest.mark.parametrize(
+    "module_name, call",
+    [
+        ("master", lambda m, f, out: m.master(file_path=f, results_folder=out)),
+        ("midi", lambda m, f, out: m.generate_midi(file_path=[f], results_folder=out)),
+    ],
+)
+def test_sdk_upload_threads_see_the_caller(
+    sdk_credentials, monkeypatch, tmp_path, module_name, call
+):
+    # master and generate_midi upload from a thread pool of their own. Those threads must see the
+    # request's credentials too: on 2026-12-06 every hosted master and generate_midi failed with
+    # "No user ID available for this API key" because they did not.
+    module = sys.modules[f"audial.functions.{module_name}"]
+    seen: list = []
+    monkeypatch.setattr(module, "AudialProxy", _proxy_recording(seen))
+    audio = tmp_path / "mix.wav"
+    audio.write_bytes(b"RIFF")
+    token = as_caller(KEY_A)
+    try:
+        with pytest.raises(AudialError):
+            call(module, str(audio), str(tmp_path / "out"))
+    finally:
+        auth_context_var.reset(token)
+    assert seen == ["user-a"]
+
+
 def test_install_can_be_undone():
     original = sdk_config.get_api_key
     restore = remote_mode.install_sdk_credentials()
     assert sdk_config.get_api_key is not original
     restore()
     assert sdk_config.get_api_key is original and sdk_auth._config_get_api_key is original
+    from concurrent.futures import ThreadPoolExecutor
+
+    assert sys.modules["audial.functions.master"].ThreadPoolExecutor is ThreadPoolExecutor
 
 
 @pytest.mark.anyio
@@ -725,7 +780,9 @@ async def test_a_job_past_its_deadline_is_reported_as_timed_out(
     try:
         async with serving(settings_for(tmp_path, AUDIAL_MCP_WAIT_S="3")) as app:
             async with connect(app, KEY_A) as (client, _):
-                result = await client.call_tool("master", {"file_path": attached()})
+                result = await client.call_tool(
+                    "master", {"file_path": attached(), "reference_file": attached()}
+                )
                 assert result.is_error and "did not finish within" in result.content[0].text
     finally:
         release.set()
@@ -811,13 +868,14 @@ async def test_chatgpt_is_told_plainly_that_the_account_has_no_runs_left(
         async with connect(app, KEY_A) as (client, _):
             chatgpt = await client.call_tool("stem_split", args, meta=CHATGPT_META)
             assert error_text(chatgpt) == plain.NO_RUNS_LEFT
-            text = error_text(await client.call_tool("master", args, meta=CHATGPT_META))
+            master_args = {**args, "reference_file": attached()}
+            text = error_text(await client.call_tool("master", master_args, meta=CHATGPT_META))
             assert "this month's runs" in text and "http" not in text
             assert not any(word in text.lower() for word in SALES_WORDS), text
             # The same calls from a client that is not ChatGPT keep the remote wording.
             claude = await client.call_tool("stem_split", args)
             assert error_text(claude) == REMOTE_SUBSCRIPTION_REQUIRED
-            other = await client.call_tool("master", args)
+            other = await client.call_tool("master", master_args)
             assert error_text(other).startswith("Monthly API limit reached")
         # ChatGPT's user agent alone is enough, in case a call comes without `_meta`.
         ua = {"User-Agent": "openai-mcp/1.0.0"}

@@ -48,6 +48,7 @@ import threading
 import time
 from collections import OrderedDict
 from collections.abc import AsyncIterator, Callable, Iterator, Mapping, Sequence
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
@@ -463,6 +464,14 @@ def _request_user_id(api_key: str | None = None) -> str | None:
     return access.subject
 
 
+class _ContextThreadPoolExecutor(ThreadPoolExecutor):
+    """A ThreadPoolExecutor whose tasks run in a copy of the submitting thread's context, so a
+    task sees the request being served (`caller`). `map` submits through `submit` too."""
+
+    def submit(self, fn: Callable[..., Any], /, *args: Any, **kwargs: Any) -> Any:
+        return super().submit(contextvars.copy_context().run, fn, *args, **kwargs)
+
+
 def install_sdk_credentials() -> Callable[[], None]:
     """Make the SDK use the calling request's key and user id. Returns a function that undoes it.
 
@@ -472,10 +481,17 @@ def install_sdk_credentials() -> Callable[[], None]:
     both lookups are replaced, in every SDK module that holds a reference to them, by versions
     that read the request being served. Outside a request they return None, and the SDK then
     refuses to run ("not signed in"); they never fall back to the host's own credentials.
+
+    The request is found through context variables, which a thread pool's worker threads do not
+    inherit. `master` and `generate_midi` upload from a `ThreadPoolExecutor` of their own, so the
+    SDK modules also get one that runs each task in a copy of the submitting thread's context.
+    Without it every hosted master and generate_midi failed ("No user ID available for this API
+    key", 2026-12-06).
     """
     swaps = (
         (sdk_config.get_api_key, _request_api_key),
         (sdk_config.get_user_id, _request_user_id),
+        (ThreadPoolExecutor, _ContextThreadPoolExecutor),
     )
     patched: list[tuple[Any, str, Any]] = []
     for name, module in list(sys.modules.items()):

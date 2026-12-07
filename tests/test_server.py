@@ -296,9 +296,20 @@ async def test_list_results_reports_previous_jobs(client, settings, wav, monkeyp
 
 
 @pytest.mark.anyio
+async def test_master_asks_for_a_reference_track_before_running(client, wav, monkeypatch):
+    # The mastering engine matches the mix to a reference track; without one the API failed with
+    # a 500 after the upload (2026-12-07). Nothing is sent and the model is told what to ask for.
+    calls = fake_sdk(monkeypatch, "master", produce=("mastered.wav",))
+    result = await client.call_tool("master", {"file_path": str(wav)})
+    assert result.is_error and calls == []
+    text = result.content[0].text
+    assert "reference" in text and "reference_file" in text
+
+
+@pytest.mark.anyio
 async def test_summary_text_mentions_folder(client, wav, monkeypatch):
     fake_sdk(monkeypatch, "master", produce=("mastered.wav",))
-    result = await client.call_tool("master", {"file_path": str(wav)})
+    result = await client.call_tool("master", {"file_path": str(wav), "reference_file": str(wav)})
     text = result.content[0].text
     assert "master" in text and "mastered.wav" in json.dumps(result.structured_content)
 
@@ -412,7 +423,7 @@ async def test_a_good_preset_stays_quiet(client, wav, monkeypatch):
 @pytest.mark.anyio
 async def test_other_tools_get_no_resynthesis_advice(client, wav, monkeypatch):
     fake_sdk(monkeypatch, "master", produce=("m.wav",), returns={"scores": {"at_threshold": False}})
-    result = await client.call_tool("master", {"file_path": str(wav)})
+    result = await client.call_tool("master", {"file_path": str(wav), "reference_file": str(wav)})
     assert "match target" not in result.structured_content["summary"]
 
 
@@ -543,7 +554,7 @@ async def test_a_failed_job_leaves_no_empty_folder(client, settings, wav, monkey
         raise AudialError("the service refused the upload")
 
     monkeypatch.setattr(server_mod.audial, "master", boom)
-    result = await client.call_tool("master", {"file_path": str(wav)})
+    result = await client.call_tool("master", {"file_path": str(wav), "reference_file": str(wav)})
     assert result.is_error and "refused the upload" in result.content[0].text
     assert list((settings.results_dir / "master").glob("*")) == []
 
@@ -558,7 +569,7 @@ async def test_a_failed_job_leaves_no_empty_tool_folder(client, settings, wav, m
 
     monkeypatch.setattr(server_mod.audial, "master", boom)
     settings.results_dir.mkdir(parents=True, exist_ok=True)
-    await client.call_tool("master", {"file_path": str(wav)})
+    await client.call_tool("master", {"file_path": str(wav), "reference_file": str(wav)})
     # Not just the job folder: the `master/` folder it was created under goes too.
     assert not (settings.results_dir / "master").exists()
     assert settings.results_dir.exists()
@@ -569,13 +580,13 @@ async def test_a_failed_job_keeps_a_tool_folder_that_still_has_results(
     client, settings, wav, monkeypatch
 ):
     fake_sdk(monkeypatch, "master", produce=("mastered.wav",))
-    await client.call_tool("master", {"file_path": str(wav)})
+    await client.call_tool("master", {"file_path": str(wav), "reference_file": str(wav)})
 
     def boom(*args, **kwargs):
         raise AudialError("the service refused the upload")
 
     monkeypatch.setattr(server_mod.audial, "master", boom)
-    await client.call_tool("master", {"file_path": str(wav)})
+    await client.call_tool("master", {"file_path": str(wav), "reference_file": str(wav)})
     kept = list((settings.results_dir / "master").iterdir())
     assert len(kept) == 1 and (kept[0] / "mastered.wav").is_file()
 

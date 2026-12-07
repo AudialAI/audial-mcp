@@ -390,7 +390,7 @@ SDK_POLLING_TOOLS = {
     "stem_split": {"file_path": "{wav}"},
     "analyze": {"file_path": "{wav}"},
     "segment": {"file_path": "{wav}"},
-    "master": {"file_path": "{wav}"},
+    "master": {"file_path": "{wav}", "reference_file": "{wav}"},
     "generate_samples": {"file_path": "{wav}"},
     "generate_midi": {"file_path": "{wav}"},
     "generate_music": {"prompt": "a waltz"},
