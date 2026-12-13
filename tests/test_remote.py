@@ -709,6 +709,79 @@ async def test_a_job_runs_on_the_caller_s_account_and_returns_links(
             assert (await http.get(path)).status_code == 404, path
 
 
+STORE = "https://storage.googleapis.com/bucket.example.test/user-a/execution/exe-1/stem"
+# A signed link: the same link with a query whose credential holds %2F-encoded slashes.
+SIGNED = (
+    f"{STORE}/vocals.wav?X-Goog-Algorithm=GOOG4-RSA-SHA256"
+    "&X-Goog-Credential=signer%40example.test%2F20261223%2Fauto%2Fstorage%2Fgoog4_request"
+    "&X-Goog-Date=20261223T000000Z&X-Goog-Expires=90000&X-Goog-SignedHeaders=host"
+    "&X-Goog-Signature=" + "ab12" * 64
+)
+
+
+def test_strip_storage_links_drops_plain_and_signed_links():
+    record = {
+        "execution": {
+            "exeId": "exe-1",
+            "stem": {
+                "vocals": {"url": SIGNED},
+                "drums": {"url": f"{STORE}/drums.wav", "name": "drums.wav"},
+            },
+            "original": {
+                "url": "https://firebasestorage.googleapis.com/v0/b/x/o/a%2Fb.wav?alt=media"
+            },
+            "samples": [f"{STORE}/kick.wav", SIGNED],
+            "note": f"Saved to {SIGNED} today.",
+        },
+        "bpm": 120,
+        "source": "https://example.test/not-a-store-link.wav",
+    }
+    assert remote_mode.strip_storage_links(record) == {
+        "execution": {
+            "exeId": "exe-1",
+            "stem": {"drums": {"name": "drums.wav"}},
+            "note": "Saved to  today.",
+        },
+        "bpm": 120,
+        "source": "https://example.test/not-a-store-link.wav",
+    }
+    assert remote_mode.strip_storage_links(SIGNED) is None
+    assert remote_mode.strip_storage_links([SIGNED]) == []
+    assert remote_mode.strip_storage_links({"url": SIGNED}) == {}
+    # Empty values that were empty to begin with stay.
+    assert remote_mode.strip_storage_links({"a": {}, "b": [], "c": ""}) == {
+        "a": {},
+        "b": [],
+        "c": "",
+    }
+
+
+@pytest.mark.anyio
+async def test_metadata_carries_no_storage_links(tmp_path, stdio_settings, web, monkeypatch):
+    web.pages["https://files.example.test/f/1"] = FakeResponse(body=WAV)
+
+    def fn(**kwargs):
+        Path(kwargs["results_folder"], "vocals.wav").write_bytes(b"vocals")
+        return {
+            "execution": {
+                "exeId": "exe-1",
+                "state": "completed",
+                "stem": {"vocals": {"url": SIGNED}, "drums": {"url": f"{STORE}/drums.wav"}},
+            },
+            "userId": "user-a",
+        }
+
+    monkeypatch.setattr(server_mod.audial, "stem_split", fn)
+    async with serving(settings_for(tmp_path)) as app, connect(app, KEY_A) as (client, _http):
+        result = await client.call_tool("stem_split", {"file_path": attached()})
+        assert not result.is_error, result.content
+        data = result.structured_content
+        assert data["metadata"] == {"execution": {"exeId": "exe-1", "state": "completed"}}
+        assert "googleapis" not in json.dumps(data)
+        [info] = data["files"]
+        assert info["path"].startswith(f"{PUBLIC}/files/")
+
+
 @pytest.mark.anyio
 async def test_concurrent_callers_never_share_credentials(
     tmp_path, stdio_settings, web, monkeypatch
