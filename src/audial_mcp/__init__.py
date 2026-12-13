@@ -2,7 +2,7 @@
 
 import os
 
-__version__ = "0.11.3"
+__version__ = "0.11.4"
 
 # The environment as the client handed it to us, snapshotted before anything else runs.
 #
