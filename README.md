@@ -180,7 +180,7 @@ Two other files are *read* if they exist, because the Audial SDK looks for them:
 Credentials from your MCP client's config always win: `audial-mcp` snapshots its environment
 before the SDK loads either file, so neither can redirect your credentials or the API host.
 
-Every tool except `list_results` calls the Audial API, which requires an active Audial subscription on the account; without one the tool returns the API's subscription message. When the month's API calls are used up, the tool says so, with the reset date, and does not retry; `usage` shows what is left.
+Every account gets 2 free runs on any tool. After that a plan is needed: $10 a month or $100 a year for 100 credits a month ([plans](https://www.audialmusic.ai/product/pricing?utm_source=github&utm_medium=readme&utm_campaign=mcp)). Every tool except `list_results` calls the Audial API; once an account's free runs are used and it has no plan, the tool returns the API's message saying so. When the month's credits are used up, the tool says so, with the reset date, and does not retry; `usage` shows what is left.
 
 ## Configuration
 
