@@ -68,7 +68,7 @@ from starlette.requests import Request
 from starlette.responses import FileResponse, JSONResponse, PlainTextResponse, Response
 from starlette.routing import Route
 
-from audial_mcp import __version__
+from audial_mcp import __version__, content
 from audial_mcp.uploads import (
     ID_PREFIX,
     UPLOADS_PATH,
@@ -249,6 +249,9 @@ _CHATGPT_HOSTS = ("chatgpt.com", "openai.com")
 _CHATGPT_META_PREFIXES = ("openai/", "webplus/")
 
 _chatgpt: contextvars.ContextVar[bool] = contextvars.ContextVar("audial_mcp_chatgpt", default=False)
+# Whether the call came in on /claude/mcp (Claude's directory connector), for advice on how a
+# file can reach Audial from there.
+_claude: contextvars.ContextVar[bool] = contextvars.ContextVar("audial_mcp_claude", default=False)
 
 
 def _chatgpt_client(access: AccessToken | None) -> bool:
@@ -284,6 +287,17 @@ def chatgpt_caller() -> bool:
     return _chatgpt.get()
 
 
+def claude_caller() -> bool:
+    """Whether the tool call being served came in on /claude/mcp (set by `serving_call`)."""
+    return _claude.get()
+
+
+def _request_path(request: Any) -> str:
+    url = getattr(request, "url", None)
+    path = getattr(url, "path", None)
+    return path if isinstance(path, str) else ""
+
+
 @contextlib.contextmanager
 def serving_call(context: Any) -> Iterator[None]:
     """Remember for the length of one tool call whether ChatGPT is the caller.
@@ -303,9 +317,12 @@ def serving_call(context: Any) -> Iterator[None]:
             access=caller(),
         )
     )
+    path = _request_path(request)
+    claude = _claude.set(path == CLAUDE_MCP_PATH or path.startswith(f"{CLAUDE_MCP_PATH}/"))
     try:
         yield
     finally:
+        _claude.reset(claude)
         _chatgpt.reset(token)
 
 
@@ -601,10 +618,79 @@ def _filename(
         suffix = CONTENT_TYPES.get(content_type.split(";")[0].strip().lower())
         if suffix in kinds:
             return f"input{suffix}"
+    served = response.headers.get("content-type", "").split(";")[0].strip().lower()
+    if served in ("text/html", "application/xhtml+xml"):
+        raise ValidationError(
+            content.refusal(
+                content.WEB_PAGE, label="file", kinds=kinds, url=url, attach=attach_advice()
+            )
+        )
+    what = _SERVED_KINDS.get(served.split("/")[0]) if served else None
+    if what:
+        raise ValidationError(content.refusal(what, label="file", kinds=kinds, url=url))
     allowed = ", ".join(sorted(kinds))
+    said = f" (the site says it is {served})" if served else ""
     raise ValidationError(
-        f"The link does not look like a supported file (expected {allowed}). "
-        "Link to the file itself, not to a page about it."
+        f"The link does not look like a supported file{said}: expected {allowed}. "
+        "Link to the file itself, not to a page about it, or attach the file."
+    )
+
+
+# What a download whose name gives no kind is, by the top level of its Content-Type.
+_SERVED_KINDS = {"video": content.VIDEO, "image": "an image", "text": "a text file"}
+
+
+def attach_advice() -> str:
+    """How the user can get the file to Audial instead, from the client they are using."""
+    if chatgpt_caller():
+        return "Attach the file to the message instead, or give a link that downloads it directly."
+    if claude_caller():
+        board, access = _upload_board.get(), caller()
+        if board is not None and board.visible_to(access.subject if access else None):
+            return (
+                "Send the file the user attached with the upload_file tool and use the id it "
+                "returns, or ask the user for a link that downloads the file itself."
+            )
+        return (
+            "A file attached in this chat can't reach Audial as a link, so ask the user for a "
+            "link that downloads the file itself without signing in (for example a Dropbox link "
+            "ending in dl=1, or a Google Drive file shared as 'Anyone with the link')."
+        )
+    return ""
+
+
+def _status_error(status: int, label: str, url: str) -> ValidationError:
+    """What a link that answered `status` instead of the file means, and what to do."""
+    attach = attach_advice()
+    if status in (401, 403):
+        return ValidationError(
+            content.join_sentences(
+                f"The {label} link refused the download (HTTP {status}): it needs signing in, is "
+                "private, or has expired.",
+                content.link_advice(url, attach=attach),
+                content.SAME_AGAIN,
+            )
+        )
+    if status in (404, 410):
+        return ValidationError(
+            content.join_sentences(
+                f"Nothing was found at the {label} link (HTTP {status}): it has expired (links to "
+                "chat attachments and signed storage links do), or it was copied wrong.",
+                "Get a fresh link to the file.",
+                attach,
+            )
+        )
+    if status == 429 or status >= 500:
+        return ValidationError(
+            f"The site holding the {label} did not hand it over (HTTP {status}). That is on the "
+            "site's side, not the file's: try again in a minute, or use another link."
+        )
+    return ValidationError(
+        content.join_sentences(
+            f"Fetching the {label} failed (HTTP {status}).",
+            "Check that the link opens the file without signing in.",
+            attach,
+        )
     )
 
 
@@ -635,7 +721,40 @@ def fetch(
         if board is None:
             raise ValidationError("There is no uploaded file with that id for this account.")
         return board.materialize(url, access.subject if access else None, folder, kinds, label)
-    url = _check_url(url)
+    url = given = _check_url(url)
+    try:
+        target, size = _download(url, folder, kinds, hints, label, max_bytes)
+    except requests.RequestException as exc:
+        host = urlsplit(given).hostname
+        why = (
+            "did not answer in time"
+            if isinstance(exc, requests.Timeout)
+            else "could not be reached"
+        )
+        raise ValidationError(
+            f"The {label} could not be downloaded: {host} {why}. Check that the link opens, then "
+            "try again in a minute, or use another link."
+        ) from None
+    if size == 0:
+        target.unlink(missing_ok=True)
+        raise ValidationError(f"The {label} link returned an empty file.")
+    try:
+        return content.check(target, kinds, label, url=given, attach=attach_advice())
+    except ValidationError:
+        target.unlink(missing_ok=True)
+        raise
+
+
+def _download(
+    url: str,
+    folder: Path,
+    kinds: frozenset[str],
+    hints: Mapping[str, str],
+    label: str,
+    max_bytes: int,
+) -> tuple[Path, int]:
+    """The file at a checked link, saved in `folder`, and its size."""
+    given = url
     with requests.Session() as session:
         for _ in range(MAX_REDIRECTS + 1):
             response = session.get(url, stream=True, allow_redirects=False, timeout=FETCH_TIMEOUT_S)
@@ -648,10 +767,7 @@ def fetch(
             raise ValidationError("The link redirects too many times.")
         with response:
             if response.status_code != 200:
-                raise ValidationError(
-                    f"Fetching the {label} failed (HTTP {response.status_code}). Check that the "
-                    "link works without signing in."
-                )
+                raise _status_error(response.status_code, label, given)
             declared = response.headers.get("content-length")
             if declared and declared.isdigit() and int(declared) > max_bytes:
                 raise ValidationError(f"The {label} is over {max_bytes // (1024 * 1024)} MB.")
@@ -671,10 +787,7 @@ def fetch(
                             f"The {label} is over {max_bytes // (1024 * 1024)} MB."
                         )
                     out.write(chunk)
-    if size == 0:
-        target.unlink(missing_ok=True)
-        raise ValidationError(f"The {label} link returned an empty file.")
-    return target
+    return target, size
 
 
 # --- results out -----------------------------------------------------------------------------

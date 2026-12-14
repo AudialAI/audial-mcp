@@ -34,7 +34,7 @@ from mcp.types import ToolAnnotations
 from pydantic import BaseModel, BeforeValidator, Field
 from starlette.applications import Starlette
 
-from audial_mcp import BOOT_ENV, __version__, plain
+from audial_mcp import BOOT_ENV, __version__, content, plain
 from audial_mcp import remote as remote_mode
 from audial_mcp import uploads as uploads_mode
 from audial_mcp.config import (
@@ -707,7 +707,8 @@ FILE_PARAMS = frozenset(
 def _file(value: str, kinds: frozenset[str], label: str) -> Path:
     """A file argument as a local path: checked on disk (stdio) or downloaded (remote)."""
     if _remote is None:
-        return check_file(value, kinds, label)
+        # The user's own file: refused when it is plainly not what it is given as, never renamed.
+        return content.check(check_file(value, kinds, label), kinds, label, rename=False)
     return remote_mode.fetch(value, kinds, label)
 
 

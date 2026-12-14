@@ -146,6 +146,10 @@ ADDRESSES = {
     "intranet.example.test": "10.0.0.5",
     "metadata.example.test": "169.254.169.254",
     "mapped.example.test": "::ffff:127.0.0.1",
+    "claude.ai": "160.79.104.10",
+    "drive.google.com": "142.250.80.14",
+    "www.dropbox.com": "162.125.1.18",
+    "www.youtube.com": "142.250.80.46",
 }
 
 
@@ -255,12 +259,189 @@ def test_fetch_stops_at_the_size_limit_and_refuses_bad_responses(web, inputs):
     web.pages["https://files.example.test/page"] = FakeResponse(
         headers={"content-type": "text/html"}, body=b"<html>"
     )
-    with pytest.raises(ValidationError, match="does not look like a supported file"):
+    with pytest.raises(ValidationError, match=r"gave a web page \(HTML\), not the file"):
         remote_mode.fetch("https://files.example.test/page", kinds, "audio")
+    web.pages["https://files.example.test/thing"] = FakeResponse(
+        headers={"content-type": "application/x-unknown"}, body=b"x"
+    )
+    with pytest.raises(ValidationError, match="does not look like a supported file"):
+        remote_mode.fetch("https://files.example.test/thing", kinds, "audio")
 
     web.pages["https://files.example.test/empty.wav"] = FakeResponse(body=b"")
     with pytest.raises(ValidationError, match="empty"):
         remote_mode.fetch("https://files.example.test/empty.wav", kinds, "audio")
+
+
+# The page claude.ai serves anyone not signed in, as a connector once saved it under a
+# .mp3 name.
+CLAUDE_PAGE = (
+    b'<!doctype html><html lang="en"><head><meta charset="utf-8"><title>Claude</title>'
+    b'<link rel="preconnect" href="https://assets-proxy.anthropic.com"></head><body></body></html>'
+)
+MP3_FRAME = bytes([0xFF, 0xFB, 0x90, 0x64]) + bytes(413)  # MPEG-1 Layer III, 128 kbps, 44.1 kHz
+MP3 = MP3_FRAME * 3
+M4A = (24).to_bytes(4, "big") + b"ftypM4A " + bytes(4) + b"M4A mp42" + bytes(40)
+PHONE_MP4 = (24).to_bytes(4, "big") + b"ftypmp42" + bytes(4) + b"mp42isom" + bytes(40)
+
+
+@pytest.fixture
+def claude_call():
+    token = remote_mode._claude.set(True)
+    yield
+    remote_mode._claude.reset(token)
+
+
+def test_a_claude_link_that_gives_its_sign_in_page_says_why_and_what_to_do(
+    web, inputs, claude_call
+):
+    url = "https://claude.ai/chat/abc/files/voice_memo.mp3"
+    web.pages[url] = FakeResponse(headers={"content-type": "text/html"}, body=CLAUDE_PAGE)
+    with pytest.raises(ValidationError) as caught:
+        remote_mode.fetch(url, server_mod.AUDIO_EXTENSIONS, "audio file")
+    message = str(caught.value)
+    assert message.startswith(
+        "The audio file link (voice_memo.mp3) gave a web page "
+        "(HTML), not the file. Links to claude.ai"
+    )
+    assert "only open for someone signed in to Claude" in message
+    # No upload_file for this account: the way left is a link that downloads the file.
+    assert "ask the user for a link that downloads the file itself" in message
+    assert "upload_file" not in message
+    assert message.endswith("Sending the same file or link again will not help.")
+    assert list(inputs.iterdir()) == []  # the page is not kept
+
+
+def test_the_advice_names_upload_file_only_for_accounts_that_have_it(
+    web, inputs, claude_call, monkeypatch
+):
+    class Board:
+        def visible_to(self, user_id):
+            return user_id == "user-a"
+
+    board = remote_mode._upload_board.set(Board())
+    monkeypatch.setattr(remote_mode, "caller", lambda: access(KEY_A))
+    try:
+        assert "upload_file tool" in remote_mode.attach_advice()
+        monkeypatch.setattr(remote_mode, "caller", lambda: access(KEY_B))
+        assert "upload_file" not in remote_mode.attach_advice()
+    finally:
+        remote_mode._upload_board.reset(board)
+    chatgpt = remote_mode._chatgpt.set(True)
+    try:
+        assert remote_mode.attach_advice().startswith("Attach the file to the message")
+    finally:
+        remote_mode._chatgpt.reset(chatgpt)
+
+
+def test_share_pages_get_the_direct_link_for_their_site(web, inputs):
+    kinds = server_mod.AUDIO_EXTENSIONS
+    drive = "https://drive.google.com/file/d/1AbCdEfGhIjKlMnOpQrStUv/view?usp=sharing"
+    web.pages[drive] = FakeResponse(headers={"content-type": "text/html"}, body=b"<html><head>")
+    with pytest.raises(ValidationError) as caught:
+        remote_mode.fetch(drive + "#name=song.wav", kinds, "audio file")
+    assert "https://drive.google.com/uc?export=download&id=1AbCdEfGhIjKlMnOpQrStUv" in str(
+        caught.value
+    )
+
+    box = "https://www.dropbox.com/scl/fi/xyz/song.wav?rlkey=abc&dl=0"
+    web.pages[box] = FakeResponse(body=b"<!DOCTYPE html><html><head><title>Dropbox</title>")
+    with pytest.raises(ValidationError) as caught:
+        remote_mode.fetch(box, kinds, "audio file")
+    assert "https://www.dropbox.com/scl/fi/xyz/song.wav?rlkey=abc&dl=1" in str(caught.value)
+
+    tube = "https://www.youtube.com/watch?v=abc"
+    web.pages[tube] = FakeResponse(headers={"content-type": "text/html"}, body=b"<html>")
+    with pytest.raises(ValidationError, match="streaming site"):
+        remote_mode.fetch(tube, kinds, "audio file")
+
+
+def test_a_refused_link_says_whether_trying_again_can_help(web, inputs, claude_call):
+    kinds = frozenset({".wav"})
+    for status, says in (
+        (403, "needs signing in, is private, or has expired"),
+        (401, "needs signing in"),
+        (404, "Nothing was found at the audio link"),
+        (410, "it has expired"),
+        (503, "try again in a minute"),
+        (429, "on the site's side"),
+    ):
+        url = f"https://files.example.test/s{status}.wav"
+        web.pages[url] = FakeResponse(status)
+        with pytest.raises(ValidationError, match=says) as caught:
+            remote_mode.fetch(url, kinds, "audio")
+        assert f"HTTP {status}" in str(caught.value)
+        retry = "will not help" in str(caught.value)
+        assert retry == (status in (401, 403)), status
+
+
+def test_a_link_that_does_not_answer_says_so(web, inputs, monkeypatch):
+    def broken(*_args, **_kwargs):
+        raise remote_mode.requests.ConnectionError("connection reset")
+
+    monkeypatch.setattr(remote_mode.requests, "Session", lambda: _Raising(broken))
+    with pytest.raises(ValidationError, match="files.example.test could not be reached"):
+        remote_mode.fetch("https://files.example.test/a.wav", frozenset({".wav"}), "audio")
+
+
+class _Raising:
+    def __init__(self, get):
+        self.get = get
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *exc):
+        return False
+
+
+def test_a_download_that_is_not_audio_is_refused_by_what_it_is(web, inputs):
+    kinds = server_mod.AUDIO_EXTENSIONS
+    for body, says in (
+        (b"%PDF-1.7\n%\xe2\xe3\xcf\xd3\n1 0 obj", "is a PDF document, not an audio file"),
+        (b"PK\x03\x04" + bytes(40), "unzip it"),
+        (b"\x89PNG\r\n\x1a\n" + bytes(40), "is a PNG image"),
+        (b'{"error": "AccessDenied", "status": 403}', "is JSON data"),
+        (b"MThd\x00\x00\x00\x06\x00\x01\x00\x02\x01\xe0", "Render or export the MIDI"),
+    ):
+        url = "https://files.example.test/take.mp3"
+        web.pages[url] = FakeResponse(body=body)
+        with pytest.raises(ValidationError, match=says):
+            remote_mode.fetch(url, kinds, "audio file")
+    assert list(inputs.iterdir()) == []
+
+
+def test_audio_named_as_another_kind_is_renamed_so_audial_converts_it(web, inputs):
+    kinds = server_mod.AUDIO_EXTENSIONS
+    web.pages["https://files.example.test/a.mp3"] = FakeResponse(body=M4A)
+    assert remote_mode.fetch("https://files.example.test/a.mp3", kinds, "audio").name == "a.m4a"
+    web.pages["https://files.example.test/b.mp3"] = FakeResponse(body=PHONE_MP4)
+    assert remote_mode.fetch("https://files.example.test/b.mp3", kinds, "audio").name == "b.m4a"
+    web.pages["https://files.example.test/c.wav"] = FakeResponse(body=MP3)
+    assert remote_mode.fetch("https://files.example.test/c.wav", kinds, "audio").name == "c.mp3"
+    # What its name says it is, or nothing recognisable: as before.
+    web.pages["https://files.example.test/d.mp3"] = FakeResponse(body=MP3)
+    assert remote_mode.fetch("https://files.example.test/d.mp3", kinds, "audio").name == "d.mp3"
+    web.pages["https://files.example.test/e.wav"] = FakeResponse(body=bytes(range(256)) * 4)
+    assert remote_mode.fetch("https://files.example.test/e.wav", kinds, "audio").name == "e.wav"
+
+
+def test_midi_and_json_inputs_take_their_own_kinds(web, inputs):
+    midi = frozenset({".mid", ".midi"})
+    web.pages["https://files.example.test/m.mid"] = FakeResponse(
+        body=b"MThd\x00\x00\x00\x06\x00\x01\x00\x02\x01\xe0"
+    )
+    assert remote_mode.fetch("https://files.example.test/m.mid", midi, "melody").suffix == ".mid"
+    web.pages["https://files.example.test/n.mid"] = FakeResponse(body=MP3)
+    with pytest.raises(ValidationError, match="is MP3 audio, not a MIDI file"):
+        remote_mode.fetch("https://files.example.test/n.mid", midi, "melody")
+    words = frozenset({".json"})
+    web.pages["https://files.example.test/w.json"] = FakeResponse(body=b'{"words": []}' * 2)
+    assert (
+        remote_mode.fetch("https://files.example.test/w.json", words, "timings").suffix == ".json"
+    )
+    web.pages["https://files.example.test/x.json"] = FakeResponse(body=CLAUDE_PAGE)
+    with pytest.raises(ValidationError, match="gave a web page"):
+        remote_mode.fetch("https://files.example.test/x.json", words, "timings")
 
 
 def test_file_arg_turns_a_file_object_into_its_link_and_passes_strings_through():
