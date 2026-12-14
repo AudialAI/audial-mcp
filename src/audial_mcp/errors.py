@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import logging
+import re
 
 from audial.api.exceptions import (
     AudialAuthError,
@@ -76,6 +77,30 @@ def _addon_error(exc: AudialError) -> str:
     if code == "STEMS_NOT_READY" and state in ("failed", "cancelled"):
         return STEMS_FAILED
     return ADDON_REFUSALS[code]
+
+
+# A failure caused by the file itself: Audial could not read it as audio. The workers say so in
+# few words ("Analysis failed: The audio file could not be read.", 2026-12-14: a web page saved
+# as .mp3), which left the model nothing to tell the user but "try again". Newer API releases
+# say what to send; for the rest, the connector adds it.
+UNREADABLE_FILE = re.compile(
+    r"audio file could not be read|could not read a tempo or key|could not read this file as "
+    r"audio|invalid data found when processing input|not audio\b",
+    re.IGNORECASE,
+)
+FILE_GUIDANCE = (
+    "The problem is the file itself, so running it again gives the same result. Check that it "
+    "plays as audio on the user's computer: a video, a web page or document saved under an audio "
+    "name, or a damaged download will not work. Export or convert it to MP3, WAV or FLAC and send "
+    "that."
+)
+
+
+def _file_guidance(message: str) -> str:
+    """The message, with what to do about the file when the file is why it failed."""
+    if not UNREADABLE_FILE.search(message) or re.search(r"\bSend (an|the) ", message):
+        return message
+    return f"{message.rstrip()} {FILE_GUIDANCE}"
 
 
 def _reuse(tool: str, analysis_id: str) -> str:
@@ -202,7 +227,7 @@ def _to_tool_error(
             "complete on Audial's side; try again, or use a shorter file."
         )
     if isinstance(exc, AudialError):
-        message = _addon_error(exc)
+        message = _file_guidance(_addon_error(exc))
         return ToolError(message + (_reuse(tool, analysis_id) if analysis_id else ""))
     log.exception("%s failed", tool)
     return ToolError(f"{tool} failed unexpectedly. Details were logged to the server's stderr.")

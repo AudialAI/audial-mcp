@@ -7,7 +7,7 @@ from audial.api.exceptions import (
 from mcp.server.mcpserver.exceptions import ToolError
 
 from audial_mcp.config import ConfigError
-from audial_mcp.errors import SignInRequired, to_tool_error
+from audial_mcp.errors import FILE_GUIDANCE, SignInRequired, to_tool_error
 from audial_mcp.jobs import JobTimeout
 from audial_mcp.validation import ValidationError
 
@@ -109,3 +109,29 @@ def test_limit_reached_in_remote_mode_has_no_upgrade_link():
     )
     text = str(to_tool_error(exc, tool="stem_split", remote=True))
     assert "limit reached" in text and "audialmusic.ai" not in text
+
+
+def test_a_failure_caused_by_the_file_says_what_to_change_not_to_retry():
+    for raw in (
+        "Analysis failed: The audio file could not be read.",
+        "Pipeline analysis failed at step stems: BPM/key auto-analysis failed: Audial could not "
+        "read a tempo or key from this file.",
+    ):
+        text = str(to_tool_error(AudialAPIError(raw), tool="segment"))
+        assert text == f"{raw} {FILE_GUIDANCE}"
+        assert "Export or convert it to MP3, WAV or FLAC" in text
+    # The API's newer sentences already say what to send: nothing is added to them.
+    said = (
+        'API error: "take.mp3" is a web page (HTML), not audio. Send the audio file itself (MP3, '
+        "WAV or FLAC work best), or a link that downloads it directly."
+    )
+    assert str(to_tool_error(AudialAPIError(said), tool="segment")) == said
+    # Anything else is as it was.
+    other = "We couldn't prepare this track. Try again, and tell us if it repeats."
+    assert str(to_tool_error(AudialAPIError(other), tool="stem_split")) == other
+
+
+def test_the_file_guidance_reaches_chatgpt_whole():
+    raw = "Analysis failed: The audio file could not be read."
+    text = str(to_tool_error(AudialAPIError(raw), tool="segment", remote=True, chatgpt=True))
+    assert text == f"{raw} {FILE_GUIDANCE}"
