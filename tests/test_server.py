@@ -31,6 +31,7 @@ TOOLS = {
     "sound2vital",
     "sound2serum",
     "text2vox",
+    "mashup",
     "pipeline_status",
     "service_status",
     "usage",
@@ -98,7 +99,7 @@ CLIENT_DESCRIPTION_LIMIT = 2048
 async def test_tool_list(client):
     tools = (await client.list_tools()).tools
     assert {t.name for t in tools} == TOOLS
-    assert len(tools) == len(TOOLS) == 20
+    assert len(tools) == len(TOOLS) == 21
     for tool in tools:
         assert len(tool.description) < CLIENT_DESCRIPTION_LIMIT, tool.name
     assert len(server_mod.INSTRUCTIONS) < CLIENT_DESCRIPTION_LIMIT
@@ -673,6 +674,7 @@ SDK_TOOL_ARGS = {
     "sound2vital": {"file_path": "{wav}"},
     "sound2serum": {"file_path": "{wav}"},
     "text2vox": {"reference_file": "{wav}", "lyrics": "la la", "midi_file": "{mid}", "seed": 3},
+    "mashup": {"song_a_file": "{wav}", "song_b_file": "{wav}", "ableton_project": True},
 }
 
 
@@ -853,3 +855,60 @@ async def test_per_note_lyrics_are_passed_through_unchanged(
     assert not result.is_error, result.content[0].text
     assert calls[0][1]["lyrics"] == "amazing|-|-|grace|-|how|sweet|the|sound"
     assert calls[0][1]["lyrics_mode"] == "per_note"
+
+
+@pytest.mark.anyio
+async def test_mashup_sends_both_songs_and_reports_tempo_keys_and_notes(
+    client, tmp_path, wav, monkeypatch
+):
+    beat, vocal = tmp_path / "beat.wav", tmp_path / "vocal.wav"
+    beat.write_bytes(wav.read_bytes())
+    vocal.write_bytes(wav.read_bytes())
+    returns = {
+        "mashup_id": "-Pmx1",
+        "execution": {"exeId": "-Pmx1", "mashupRun": {"plan": {"bars": {"A": list(range(500))}}}},
+        "mashup": "x/mashup.mp3",
+        "tempo": {"bpm": 101.87, "song_a_bpm": 101.87, "song_b_bpm": 130},
+        "key": {"song_a": "Dmaj", "song_b": "Emaj", "match": "close", "song_b_semitones": -2},
+        "duration_s": 59.999,
+        "warnings": ["Song B's tempo is changed by 22%, so it may sound processed."],
+        "ableton_project_error": "The Ableton project was refused: (ALS_NOT_AVAILABLE)",
+    }
+    calls = fake_sdk(
+        monkeypatch, "mashup", produce=("mashup.mp3", "mashup_vocal.mp3"), returns=returns
+    )
+
+    result = await client.call_tool(
+        "mashup", {"song_a_file": str(beat), "song_b_file": str(vocal), "ableton_project": True}
+    )
+
+    assert not result.is_error, result.content[0].text
+    _, kwargs = calls[0]
+    assert kwargs["song_a"] == str(beat.resolve()) and kwargs["song_b"] == str(vocal.resolve())
+    assert kwargs["ableton_project"] is True and kwargs["format"] == "mp3"
+    data = result.structured_content
+    assert data["execution_id"] == "-Pmx1"
+    # The run record (every bar of both songs) stays out of what the model reads.
+    assert data["metadata"] == {
+        "execution_id": "-Pmx1",
+        "tempo": returns["tempo"],
+        "key": returns["key"],
+        "duration_s": 59.999,
+        "warnings": returns["warnings"],
+        "ableton_project_error": returns["ableton_project_error"],
+    }
+    summary = data["summary"]
+    assert "It plays at 101.87 BPM (song A 101.87 BPM, song B 130 BPM)." in summary
+    assert "Keys: song A Dmaj, song B Emaj, song B moved -2 semitones." in summary
+    assert "may sound processed" in summary and "ALS_NOT_AVAILABLE" in summary
+    assert sorted(f["name"] for f in data["files"]) == ["mashup.mp3", "mashup_vocal.mp3"]
+
+
+@pytest.mark.anyio
+async def test_mashup_refuses_a_song_that_is_not_there(client, tmp_path, wav, monkeypatch):
+    calls = fake_sdk(monkeypatch, "mashup")
+    result = await client.call_tool(
+        "mashup", {"song_a_file": str(tmp_path / "missing.wav"), "song_b_file": str(wav)}
+    )
+    assert result.is_error and "audio file for song A" in result.content[0].text
+    assert calls == []
