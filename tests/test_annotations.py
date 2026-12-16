@@ -39,6 +39,7 @@ EXPECTED = {
     "sound2serum": JOB,
     "text2vox": JOB,
     "mashup": JOB,
+    "vox2vox": JOB,
     "service_status": ACCOUNT_READ,
     "usage": ACCOUNT_READ,
     "pipeline_status": ACCOUNT_READ,
@@ -98,8 +99,8 @@ async def test_every_remote_tool_has_a_title_and_the_decided_hints(tmp_path, iss
 @pytest.mark.anyio
 @pytest.mark.parametrize("issuer", [None, "https://auth.example.test"])
 async def test_the_claude_endpoint_keeps_every_tool_s_title_and_hints(tmp_path, issuer):
-    """/claude/mcp leaves out generate_music and text2vox (policy 4B) and changes nothing about
-    the tools it keeps."""
+    """/claude/mcp leaves out generate_music, text2vox and vox2vox (policy 4B) and changes
+    nothing about the tools it keeps."""
     settings = remote_mode.remote_settings(
         host="127.0.0.1",
         port=8000,
@@ -111,9 +112,9 @@ async def test_the_claude_endpoint_keeps_every_tool_s_title_and_hints(tmp_path, 
     claude = await server_mod._remote_server(
         settings, omit=server_mod.CLAUDE_OMITTED_TOOLS
     ).list_tools()
-    assert server_mod.CLAUDE_OMITTED_TOOLS == {"generate_music", "text2vox"}
-    assert {t.name for t in claude} == set(everything) - {"generate_music", "text2vox"}
-    assert len(claude) == 17
+    assert server_mod.CLAUDE_OMITTED_TOOLS == {"generate_music", "text2vox", "vox2vox"}
+    assert {t.name for t in claude} == set(everything) - server_mod.CLAUDE_OMITTED_TOOLS
+    assert len(everything) == 20 and len(claude) == 17
     for tool in claude:
         _check(tool)
         same = everything[tool.name]
@@ -176,3 +177,38 @@ async def test_text2vox_says_the_user_must_own_the_voice_or_have_consent(tmp_pat
         reference = tool.input_schema["properties"]["reference_file"]["description"]
         assert _says_the_user_owns_or_has_consent(reference), reference
     assert "consent" in server_mod._remote_instructions(settings)
+
+
+CONSENT_SENTENCE = "This is my voice, or I have permission from the person whose voice it is."
+
+
+@pytest.mark.anyio
+async def test_vox2vox_tells_the_assistant_to_ask_for_consent_first(tmp_path):
+    """Plan v10 D8: every run needs the user's confirmation, in the contract's sentence, and the
+    assistant must ask for it rather than set consent itself."""
+    async with Client(server_mod.mcp) as client:
+        local = {t.name: t for t in (await client.list_tools()).tools}["vox2vox"]
+    settings = remote_mode.remote_settings(
+        host="127.0.0.1",
+        port=8000,
+        public_url="https://mcp.example.test",
+        authorization_server=None,
+        env={"AUDIAL_MCP_WORK_DIR": str(tmp_path)},
+    )
+    remote = {t.name: t for t in await server_mod._remote_server(settings).list_tools()}["vox2vox"]
+    for tool in (local, remote):
+        description = " ".join(tool.description.split())
+        assert CONSENT_SENTENCE in description, description
+        assert "ask the user" in description.lower(), description
+        assert _says_the_user_owns_or_has_consent(description), description
+        properties = tool.input_schema["properties"]
+        consent = properties["consent"]["description"]
+        assert CONSENT_SENTENCE in consent and "ask" in consent.lower(), consent
+        reference = properties["reference_file"]["description"]
+        assert _says_the_user_owns_or_has_consent(reference), reference
+        assert "consent" in tool.input_schema["required"]
+    instructions = server_mod._remote_instructions(settings)
+    assert "vox2vox" in instructions and CONSENT_SENTENCE in instructions
+    # The Claude endpoint serves neither voice tool, so its instructions name neither.
+    claude = server_mod._remote_instructions(settings, server_mod.CLAUDE_OMITTED_TOOLS)
+    assert "vox2vox" not in claude and "text2vox" not in claude and "consent" not in claude

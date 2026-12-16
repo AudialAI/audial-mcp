@@ -6,7 +6,7 @@ Powered by [Audial](https://audialmusic.ai?utm_source=github&utm_medium=readme&u
 client: split stems, analyze audio, find a song's sections, tempo and bars and add audio
 features, tags or timed lyrics to that analysis, master tracks, build sample packs, convert
 audio to MIDI, generate music, turn a one-shot into an editable Audial Synth or Serum 2
-preset, and sing lyrics in a reference voice. See the [API reference](https://audialmusic.ai/resources/api-reference?utm_source=github&utm_medium=readme&utm_campaign=mcp)
+preset, sing lyrics in a reference voice, and change the voice of a recording (Vocal to Vocal). See the [API reference](https://audialmusic.ai/resources/api-reference?utm_source=github&utm_medium=readme&utm_campaign=mcp)
 for details on what each tool calls.
 
 mcp-name: io.github.AudialAI/audial-mcp
@@ -74,6 +74,7 @@ page. A key set this way takes priority over a saved sign-in.
 | `sound2serum` | One isolated sound → editable Xfer Serum 2 (.SerumPreset) preset. Not for loops or melodies |
 | `text2vox` | Lyrics + reference voice → sung vocal and MIDI |
 | `mashup` | Two songs → one: song A's beat under song B's vocal, beatmatched and in key, optionally with an Ableton Live project |
+| `vox2vox` | Your recording + a voice → the same performance in that voice (Vocal to Vocal); asks for the user's consent first |
 | `pipeline_status` | Look up a pipeline by id: its state, each step, and the outputs so far |
 | `service_status` | Which tools have a worker awake right now, and what a cold start will cost |
 | `usage` | This month's API usage: plan, limit, calls used and left, reset time |
@@ -146,6 +147,34 @@ its time (`MELODY_INVALID`, or `LYRICS_INVALID` with `per_note`). Overlaps of 50
 are trimmed automatically. With `per_note`, a note with no length (usually one stacked on
 another note of the same pitch) or a note that never ends is refused too. Nothing is
 charged for a refused file.
+
+## Vocal to Vocal: a recording in another voice
+
+`vox2vox` takes the user's recording (`source_file`, sung or spoken, 1 s to 5 min) and a
+recording of the voice to use (`reference_file`, at least 3 s; of a longer one the clearest
+15 s are used) and returns the same performance in that voice: the words, timing, phrasing and
+melody stay, only the voice changes.
+
+- **Consent, every run.** The voice must be the user's own, or used with its owner's
+  permission. The tool needs `consent: true`, and its description tells the assistant to ask
+  the user to confirm "This is my voice, or I have permission from the person whose voice it
+  is." first. Without it nothing is uploaded and the tool answers: `Vocal to Vocal needs consent: set
+  consent: true to confirm "This is my voice, or I have permission from the person whose voice
+  it is."`
+- **Music behind the voice.** A dry vocal works best. For a recording with music in it, set
+  `separate: true`: Audial separates the vocal first, converts it, and also returns `mix.wav`,
+  the converted vocal over the original music.
+- **Pitch.** `pitch: "auto"` (the default) moves a sung recording by whole octaves only, so it
+  sits in the voice's range and stays in key with its music; a number from -24 to 24 shifts it
+  by that many semitones and changes the key. With `mode: "speech"`, `auto` follows the voice's
+  own pitch.
+- **Results.** `vox.wav` (44.1 kHz, the same length and start as the vocal it came from), plus
+  `mix.wav` when separated. The summary says how far the pitch was moved and passes on
+  Audial's warnings. `quality` (`fast`, `standard`, `high`) trades speed for detail; `seed`
+  repeats a take, and a new seed gives a new one.
+- A recording that is too short, too long, silent or unreadable is refused before any
+  processing (`AUDIO_INVALID`), as is a MIDI file in either slot. One run per conversion,
+  separation included.
 
 ## Cold starts
 
@@ -230,9 +259,9 @@ It works differently from the local server:
   before a job that runs on it. A key the API refuses mid-call is dropped, so the next request
   gets the 401. Tokens need the `audial` scope; a user's own API key has it.
 - **Two endpoints, one server.** `/mcp` serves every remote tool; ChatGPT uses it.
-  `/claude/mcp` serves the same tools without `generate_music` and `text2vox`, for the Claude
-  directory, whose policy (4B) excludes music and voice generation. There, those two are
-  neither listed nor callable, and `service_status` doesn't report on them. Jobs, `check_job`
+  `/claude/mcp` serves the same tools without `generate_music`, `text2vox` and `vox2vox`, for
+  the Claude directory, whose policy (4B) excludes music and voice generation. There, those
+  three are neither listed nor callable, and `service_status` doesn't report on them. Jobs, `check_job`
   and download links are shared: a job started on one endpoint can be checked on the other.
   Each endpoint publishes its own OAuth protected-resource metadata, at
   `/.well-known/oauth-protected-resource/mcp` and `.../claude/mcp`. An OAuth token works on
@@ -256,6 +285,7 @@ It works differently from the local server:
 | `AUDIAL_MCP_DOMAIN_CHALLENGE` (the domain-verification token ChatGPT's plugin portal gives) | none |
 | `AUDIAL_MCP_CLAUDE_UPLOADS` (who gets `upload_file` on `/claude/mcp`: `off`, Audial user ids comma-separated, or `all`; any other value stops the server) | `off` |
 | `AUDIAL_MCP_CHATGPT_MASHUP` (`on` lists `mashup` on `/mcp` too, once a ChatGPT plugin version that lists it is approved; `off` or `on`, any other value stops the server; `/claude/mcp` and the local server always have it) | `off` |
+| `AUDIAL_MCP_CHATGPT_VOX2VOX` (`on` lists `vox2vox` on `/mcp` too, once a ChatGPT plugin version that lists it is approved; `off` or `on`, any other value stops the server; the local server always has it, `/claude/mcp` never does) | `off` |
 
 Jobs, results and uploaded files are kept by the process and its work folder, so run one
 instance.

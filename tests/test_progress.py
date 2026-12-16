@@ -397,6 +397,7 @@ SDK_POLLING_TOOLS = {
     "sound2vital": {"file_path": "{wav}"},
     "sound2serum": {"file_path": "{wav}"},
     "text2vox": {"reference_file": "{wav}", "lyrics": "la la", "midi_file": "{mid}"},
+    "vox2vox": {"source_file": "{wav}", "reference_file": "{wav}", "consent": True},
 }
 
 
@@ -503,6 +504,24 @@ async def test_service_status_passes_one_tool_through(client, settings, monkeypa
     result = await client.call_tool("service_status", {"tool": "text2vox"})
     assert not result.is_error
     assert asked == ["text2vox"]
+
+
+@pytest.mark.anyio
+async def test_service_status_reports_on_vox2vox(client, settings, monkeypatch):
+    """Vocal to Vocal runs on the Text to Vocal machines but has its own name in the status."""
+    asked = []
+
+    def fake_status(function=None, *args, **kwargs):
+        asked.append(function)
+        return {"items": [{"function": "vox2vox", "warm": True, "queued": 0}]}
+
+    monkeypatch.setattr(server_mod.audial, "status", fake_status)
+
+    result = await client.call_tool("service_status", {"tool": "vox2vox"})
+    assert not result.is_error, result.content[0].text
+    assert asked == ["vox2vox"]
+    tools = {t.name: t for t in (await client.list_tools()).tools}
+    assert "vox2vox" in tools["service_status"].input_schema["properties"]["tool"]["description"]
 
 
 @pytest.mark.anyio

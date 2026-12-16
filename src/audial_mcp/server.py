@@ -62,13 +62,13 @@ INSTRUCTIONS = (
     "Audial runs hosted audio tools. Give tools full local file paths. Results are written to "
     "the user's Audial results folder and returned as file paths; tell the user where they are. "
     "Jobs take from a few seconds (analyze) to a few minutes (stem_split, generate_music, "
-    "sound2vital, sound2serum, text2vox); progress notifications report elapsed time. segment "
-    "takes about half a minute and returns an analysis_id; audio_features, tag_audio, "
-    "get_lyrics and generate_samples take it to add to that analysis (given a file, they run "
-    "segment first). Tags, lyrics and sample packs wait a few minutes after a new analysis "
-    "while its stems are made. mashup: song A gives the beat, song B the vocal. "
-    "pipeline_status looks up a pipeline (generate_samples on a "
-    "file) by id. Audial's workers scale to zero, so the first job after an idle period "
+    "sound2vital, sound2serum, text2vox, vox2vox); progress notifications report elapsed "
+    "time. segment takes about half a minute and returns an analysis_id; audio_features, "
+    "tag_audio, get_lyrics and generate_samples take it to add to that analysis (given a file, "
+    "they run segment first). Tags, lyrics and sample packs wait a few minutes after a new "
+    "analysis while its stems are made. mashup: song A gives the beat, song B the vocal. "
+    "pipeline_status looks up a pipeline (generate_samples on a file) by id. Audial's "
+    "workers scale to zero, so the first job after an idle period "
     "spends extra time starting one: that shows up as a 'Warming up the machine' progress "
     "line, worth relaying to the user as the reason for the wait; service_status says in "
     "advance which tools are warm. Every job except analyze counts as one run (mashup: 4), "
@@ -84,7 +84,7 @@ INSTRUCTIONS = (
     "sound2vital and sound2serum model one isolated sound, so check the input first: a file "
     "that is a loop, melody or drum pattern (a tempo or 'loop' in its name is a clue) gives a "
     "poor preset even under 20 s, so say so before running it and suggest trimming it to one "
-    "note. After either tool, relay anything in `summary` about the match to the user."
+    "note. After either tool, relay anything in `summary` about the match."
 )
 
 RESYNTH_INPUT = (
@@ -339,6 +339,19 @@ def _music_note(tool: str, raw: Any) -> str:
     return note
 
 
+def _vox_note(tool: str, raw: Any) -> str:
+    """What a Vocal to Vocal summary adds: which file is which, the pitch shift, any warnings."""
+    if tool != "vox2vox" or not isinstance(raw, dict):
+        return ""
+    note = " vox.wav is the recording in the new voice"
+    note += "; mix.wav is that vocal over the original music." if raw.get("mix") else "."
+    shift = raw.get("pitch_shift_applied")
+    if isinstance(shift, (int, float)) and not isinstance(shift, bool) and shift:
+        note += f" The recording was moved by {shift:+g} semitones to suit the voice."
+    warnings = [w for w in raw.get("warnings") or [] if isinstance(w, str) and w.strip()]
+    return note + "".join(f" {w.strip()}" for w in warnings)
+
+
 ADDON_TOOLS = ("audio_features", "tag_audio", "get_lyrics", "generate_samples")
 
 
@@ -487,6 +500,7 @@ def _job_result(tool: str, raw: Any, output_dir: Path, elapsed: int) -> tuple[Jo
         _resynth_advice(tool, raw)
         + _analysis_note(tool, raw)
         + _music_note(tool, raw)
+        + _vox_note(tool, raw)
         + _mashup_note(tool, raw)
     )
     result = JobResult(
@@ -1555,6 +1569,126 @@ async def text2vox(
     return await _execute(ctx, "text2vox", plan, relay=relay)
 
 
+# Vocal to Vocal's consent sentence: the same text on every Audial surface.
+VOX2VOX_CONSENT = "This is my voice, or I have permission from the person whose voice it is."
+VOX2VOX_CONSENT_REFUSAL = (
+    f'Vocal to Vocal needs consent: set consent: true to confirm "{VOX2VOX_CONSENT}"'
+)
+
+
+@mcp.tool(title="Change the voice of a recording", annotations=JOB)
+async def vox2vox(
+    ctx: Context,
+    source_file: Annotated[
+        str,
+        FileArg,
+        Field(
+            description=(
+                "The recording to convert: the user's singing or speech, 1 s to 5 min. A dry "
+                "vocal works best; if it has music behind it, set separate to true. "
+                f"{AUDIO_FILE}"
+            )
+        ),
+    ],
+    reference_file: Annotated[
+        str,
+        FileArg,
+        Field(
+            description=(
+                "A recording of the voice to use, at least 3 s; of a longer one the clearest "
+                "15 s are used. It must be the user's own voice, or one whose owner has given "
+                f"consent; the user is responsible for that. {AUDIO_FILE}"
+            )
+        ),
+    ],
+    consent: Annotated[
+        bool,
+        Field(
+            description=(
+                f'true only once the user has confirmed: "{VOX2VOX_CONSENT}" Ask the user '
+                "first (once for each voice they use); never assume it. Without it nothing runs."
+            )
+        ),
+    ],
+    mode: Annotated[
+        Literal["singing", "speech"],
+        Field(description="'singing' (default) or 'speech'."),
+    ] = "singing",
+    pitch: Annotated[
+        Literal["auto"] | Annotated[int, Field(ge=-24, le=24)],
+        Field(
+            description=(
+                "'auto' (default) or a whole number of semitones from -24 to 24. In singing, "
+                "'auto' moves the recording by whole octaves only, so it sits in the voice's "
+                "range and stays in key with its music; a number shifts it by that many "
+                "semitones and changes the key. In speech, 'auto' follows the voice's own pitch."
+            )
+        ),
+    ] = "auto",
+    quality: Annotated[
+        Literal["fast", "standard", "high"],
+        Field(description="'fast', 'standard' (default) or 'high'. Higher is slower."),
+    ] = "standard",
+    seed: Annotated[
+        int | None,
+        Field(
+            ge=0,
+            le=2147483647,
+            description=(
+                "Seed, 0 to 2147483647. The same seed gives the same take; change it for a new "
+                "take."
+            ),
+        ),
+    ] = None,
+    separate: Annotated[
+        bool,
+        Field(
+            description=(
+                "true when the recording has music in it: the vocal is separated first, "
+                "converted, and put back over the music as mix.wav. If the vocal can't be "
+                "separated, the run fails."
+            )
+        ),
+    ] = False,
+) -> JobResult:
+    """Change the voice of a recording: the same performance, sung or spoken in another voice.
+
+    The words, timing, phrasing and melody of the recording stay; only the voice changes. Before
+    calling, ask the user to confirm: "This is my voice, or I have permission from the person
+    whose voice it is." Set consent to true only once they have; the user is responsible for
+    owning the voice or having its owner's consent. Do not use it to imitate a real person who
+    has not agreed.
+
+    Returns vox.wav, the converted vocal (the same length and start as the recording), and,
+    with separate, mix.wav: that vocal over the original music. Takes a few minutes and counts
+    as one run, separation included; a call refused before the job starts (without consent, for
+    one) does not count. Audio goes to a new results folder.
+    """
+    relay = ProgressRelay()
+
+    def plan() -> tuple[str, Callable[[Path], Any]]:
+        # Before anything is fetched or uploaded: without consent, nothing happens at all.
+        if consent is not True:
+            raise ValidationError(VOX2VOX_CONSENT_REFUSAL)
+        src = _file(source_file, AUDIO_EXTENSIONS, "recording (audio file)")
+        ref = _file(reference_file, AUDIO_EXTENSIONS, "voice recording (audio file)")
+        return slugify(src.stem), lambda out: audial.vox2vox(
+            source_file=str(src),
+            reference_file=str(ref),
+            consent=consent,
+            mode=mode,
+            pitch=pitch,
+            quality=quality,
+            seed=seed,
+            separate=separate,
+            results_folder=str(out),
+            max_wait=_settings.job_timeout_s + SDK_WAIT_HEADROOM_S,
+            on_progress=relay.on_progress,
+        )
+
+    return await _execute(ctx, "vox2vox", plan, relay=relay)
+
+
 MASHUP_SONG = (
     "A whole song, longer than 30 s and at most 10 minutes, that the user has the rights to."
 )
@@ -1679,6 +1813,7 @@ STATUS_TOOLS = (
     "sound2vital",
     "sound2serum",
     "text2vox",
+    "vox2vox",
 )
 
 
@@ -1968,14 +2103,26 @@ LOCAL_ONLY_TOOLS = frozenset({"list_results", "sign_in", "sign_out"})
 # Tools the Claude endpoint (/claude/mcp) neither lists nor runs. Claude's Software Directory
 # Policy 4B excludes software that uses AI models to generate audio, naming music models and
 # text-to-speech, unless Anthropic permits it in writing. Zach, 2026-11-28: the Claude listing
-# leaves out the two tools that generate music or a voice and asks no permission; everything
-# else stays (stem_split, master and generate_samples included). /mcp keeps every tool.
-CLAUDE_OMITTED_TOOLS = frozenset({"generate_music", "text2vox"})
+# leaves out the tools that generate music or a voice and asks no permission; everything else
+# stays (stem_split, master and generate_samples included). vox2vox, which speaks or sings in
+# another voice, is left out for the same reason. /mcp keeps every tool.
+CLAUDE_OMITTED_TOOLS = frozenset({"generate_music", "text2vox", "vox2vox"})
+
+# The tools that use a reference voice, which must be the user's own or used with consent.
+VOICE_TOOLS = ("text2vox", "vox2vox")
 
 # Tools /mcp (ChatGPT) leaves out until OpenAI approves a plugin version that lists them: the
 # approval fixes the tool list (tests/fixtures/chatgpt-tools-list-*.json), and OpenAI scans the
-# server daily. `AUDIAL_MCP_CHATGPT_MASHUP=on` adds mashup once that version is approved.
-CHATGPT_HELD_TOOLS = frozenset({"mashup"})
+# server daily. `AUDIAL_MCP_CHATGPT_MASHUP=on` adds mashup, and `AUDIAL_MCP_CHATGPT_VOX2VOX=on`
+# vox2vox, once a version listing it is approved.
+CHATGPT_HELD_TOOLS = frozenset({"mashup", "vox2vox"})
+
+
+def _chatgpt_omit(settings: remote_mode.RemoteSettings) -> frozenset[str]:
+    """The held tools /mcp leaves out: each until its own switch is on."""
+    switched_on = {"mashup": settings.chatgpt_mashup, "vox2vox": settings.chatgpt_vox2vox}
+    return frozenset(name for name in CHATGPT_HELD_TOOLS if not switched_on[name])
+
 
 REMOTE_FILE_NOTE = (
     'A file the user attached to the chat, or {"download_url": "https://...", "file_id": '
@@ -2002,12 +2149,19 @@ def _remote_instructions(
     settings: remote_mode.RemoteSettings, omit: frozenset[str] = frozenset()
 ) -> str:
     hours = max(1, settings.results_ttl_s // 3600)
-    rights = (
-        "Only use audio the user has the rights to. "
-        if "text2vox" in omit
-        else "Only use audio the user has the rights to, and for text2vox a reference voice "
-        "that is the user's own or one whose owner has given consent. "
-    )
+    voices = [name for name in VOICE_TOOLS if name not in omit]
+    rights = "Only use audio the user has the rights to"
+    if voices:
+        rights += (
+            f", and for {' and '.join(voices)} a reference voice that is the user's own or one "
+            "whose owner has given consent"
+        )
+    rights += ". "
+    if "vox2vox" in voices:
+        rights += (
+            f'Before vox2vox, ask the user to confirm "{VOX2VOX_CONSENT}" and set consent to '
+            "true only once they have. "
+        )
     mashup = (
         ""
         if "mashup" in omit
@@ -2119,9 +2273,7 @@ def create_http_app(
     endpoints = [
         remote_mode.Endpoint(
             remote_mode.MCP_PATH,
-            _remote_server(
-                settings, omit=frozenset() if settings.chatgpt_mashup else CHATGPT_HELD_TOOLS
-            ),
+            _remote_server(settings, omit=_chatgpt_omit(settings)),
         ),
         remote_mode.Endpoint(
             remote_mode.CLAUDE_MCP_PATH,

@@ -165,6 +165,8 @@ class RemoteSettings:
     # Whether /mcp (ChatGPT) lists `mashup`. OpenAI's approval of the plugin fixes its tool list,
     # so a new tool waits until a plugin version listing it is approved: off by default.
     chatgpt_mashup: bool = False
+    # The same for `vox2vox` (Vocal to Vocal, 0.13.0).
+    chatgpt_vox2vox: bool = False
 
 
 def remote_settings(
@@ -211,6 +213,7 @@ def remote_settings(
         max_results_bytes=cap if cap_mb else None,
         claude_uploads=parse_gate(env.get("AUDIAL_MCP_CLAUDE_UPLOADS")),
         chatgpt_mashup=_switch(env, "AUDIAL_MCP_CHATGPT_MASHUP"),
+        chatgpt_vox2vox=_switch(env, "AUDIAL_MCP_CHATGPT_VOX2VOX"),
     )
 
 

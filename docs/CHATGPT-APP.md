@@ -153,7 +153,9 @@ OpenAI's [usage policies](https://openai.com/policies/usage-policies/) prohibit:
 - impersonation.
 
 Nothing is specific to music generation, stems or remixes. text2vox, which sings in a
-reference voice, is the tool a reviewer is most likely to ask about.
+reference voice, and vox2vox (0.13.0), which performs the user's recording again in another
+voice and asks for the user's consent first, are the tools a reviewer is most likely to ask
+about.
 
 ## 2. Gap analysis
 
