@@ -63,6 +63,7 @@ TOOLS = {
     "sound2serum",
     "text2vox",
     "mashup",
+    "vox2vox",
     "pipeline_status",
     "service_status",
     "usage",
@@ -72,7 +73,7 @@ TOOLS = {
     "sign_out",
 }
 # /mcp (ChatGPT) holds mashup back until OpenAI approves a plugin version that lists it.
-CHATGPT_TOOLS = (TOOLS - server_mod.LOCAL_ONLY_TOOLS - {"mashup"}) | {"check_job"}
+CHATGPT_TOOLS = (TOOLS - server_mod.LOCAL_ONLY_TOOLS - {"mashup", "vox2vox"}) | {"check_job"}
 
 
 def access(key: str) -> AccessToken:
@@ -1421,11 +1422,12 @@ async def test_an_api_refusal_turns_the_next_request_into_a_401(
 #
 # Zach, 2026-11-28: Claude's directory policy 4B excludes music and voice generation, so the
 # Claude listing gets its own endpoint, /claude/mcp, on the same server and process. It serves
-# every remote tool but generate_music and text2vox; /mcp keeps all of them for ChatGPT.
+# every remote tool but generate_music, text2vox and vox2vox; /mcp keeps all of them for ChatGPT.
 
 CLAUDE = "/claude/mcp"
 EVERY_REMOTE_TOOL = (TOOLS - server_mod.LOCAL_ONLY_TOOLS) | {"check_job"}
-CLAUDE_TOOLS = EVERY_REMOTE_TOOL - {"generate_music", "text2vox"}
+LEFT_OUT = {"generate_music", "text2vox", "vox2vox"}
+CLAUDE_TOOLS = EVERY_REMOTE_TOOL - LEFT_OUT
 
 
 def sse_json(text: str):
@@ -1438,7 +1440,7 @@ def sse_json(text: str):
 async def test_the_claude_endpoint_lists_every_tool_but_music_and_voice_generation(
     tmp_path, stdio_settings
 ):
-    assert len(EVERY_REMOTE_TOOL) == 19 and len(CLAUDE_TOOLS) == 17 and len(CHATGPT_TOOLS) == 18
+    assert len(EVERY_REMOTE_TOOL) == 20 and len(CLAUDE_TOOLS) == 17 and len(CHATGPT_TOOLS) == 18
     async with serving(settings_for(tmp_path)) as app:
         async with connect(app, KEY_A, path=CLAUDE) as (client, _):
             claude = {t.name: t for t in (await client.list_tools()).tools}
@@ -1449,7 +1451,8 @@ async def test_the_claude_endpoint_lists_every_tool_but_music_and_voice_generati
     assert set(everything) == CHATGPT_TOOLS
     # Nothing on the Claude endpoint points at the tools it leaves out.
     for text in [instructions, *(json.dumps(t.model_dump(mode="json")) for t in claude.values())]:
-        assert "generate_music" not in text and "text2vox" not in text, text
+        for name in LEFT_OUT:
+            assert name not in text.lower(), (name, text)
     assert "download links" in instructions and len(instructions) < 2048
     # Every tool it keeps is the one /mcp serves (mashup: once /mcp lists it, below).
     for name, tool in claude.items():
@@ -1470,6 +1473,7 @@ async def test_the_claude_endpoint_refuses_music_and_voice_generation_like_an_un
     seen = []
     fake_job(monkeypatch, "generate_music", seen=seen)
     fake_job(monkeypatch, "text2vox", seen=seen)
+    fake_job(monkeypatch, "vox2vox", seen=seen)
     headers = {**MCP_HEADERS, "authorization": f"Bearer {KEY_A}",
                "mcp-protocol-version": "2025-06-18"}  # fmt: skip
     attempts = {
@@ -1478,6 +1482,11 @@ async def test_the_claude_endpoint_refuses_music_and_voice_generation_like_an_un
             "reference_file": attached(),
             "lyrics": "la la",
             "midi_file": attached(name="melody.mid"),
+        },
+        "vox2vox": {
+            "source_file": attached(),
+            "reference_file": attached(name="voice.wav"),
+            "consent": True,
         },
     }
 
@@ -1500,6 +1509,51 @@ async def test_the_claude_endpoint_refuses_music_and_voice_generation_like_an_un
         made = await call("/mcp", "generate_music", attempts["generate_music"])
         assert made["result"]["isError"] is False
     assert [s["user"] for s in seen] == ["user-a"]
+
+
+@pytest.mark.anyio
+async def test_vox2vox_on_the_chatgpt_endpoint_takes_two_attached_files(
+    tmp_path, stdio_settings, web, monkeypatch
+):
+    web.pages["https://files.example.test/f/1"] = FakeResponse(body=WAV)
+    web.pages["https://files.example.test/f/2"] = FakeResponse(body=WAV)
+    seen = []
+    fake_job(monkeypatch, "vox2vox", seen=seen)
+    arguments = {
+        "source_file": attached(name="take.wav"),
+        "reference_file": attached("https://files.example.test/f/2", name="voice.wav"),
+        "consent": True,
+        "separate": True,
+    }
+    async with (
+        serving(settings_for(tmp_path, AUDIAL_MCP_CHATGPT_VOX2VOX="on")) as app,
+        connect(app, KEY_A) as (client, _),
+    ):
+        result = await client.call_tool("vox2vox", arguments)
+        assert not result.is_error, result.content
+        [run] = seen
+        assert Path(run["source_file"]).name == "take.wav"
+        assert Path(run["reference_file"]).name == "voice.wav"
+        assert run["consent"] is True and run["separate"] is True and run["user"] == "user-a"
+        [info] = result.structured_content["files"]
+        assert info["path"].startswith(f"{PUBLIC}/files/")
+
+
+@pytest.mark.anyio
+async def test_vox2vox_without_consent_downloads_nothing(
+    tmp_path, stdio_settings, web, monkeypatch
+):
+    web.pages["https://files.example.test/f/1"] = FakeResponse(body=WAV)
+    seen = []
+    fake_job(monkeypatch, "vox2vox", seen=seen)
+    arguments = {"source_file": attached(), "reference_file": attached(), "consent": False}
+    async with (
+        serving(settings_for(tmp_path, AUDIAL_MCP_CHATGPT_VOX2VOX="on")) as app,
+        connect(app, KEY_A) as (client, _),
+    ):
+        refused = await client.call_tool("vox2vox", arguments)
+        assert "set consent: true to confirm" in error_text(refused)
+    assert seen == [] and web.fetched == []
 
 
 @pytest.mark.anyio
@@ -1527,7 +1581,10 @@ async def test_the_claude_endpoint_publishes_its_own_protected_resource_metadata
     assert claude["authorization_servers"] == ["https://auth.example.test"]
     assert claude["scopes_supported"] == everything["scopes_supported"] == ["audial"]
     # Without an authorization server there is no metadata to point at, on either endpoint.
-    async with serving(settings_for(tmp_path)) as app, raw_http(app) as http:
+    async with (
+        serving(settings_for(tmp_path, AUDIAL_MCP_CHATGPT_VOX2VOX="on")) as app,
+        raw_http(app) as http,
+    ):
         anonymous = await http.post(CLAUDE, json=LIST, headers=MCP_HEADERS)
         assert anonymous.status_code == 401
         assert "resource_metadata" not in anonymous.headers["www-authenticate"]
@@ -1657,7 +1714,7 @@ async def test_service_status_on_the_claude_endpoint_reports_only_the_tools_it_s
         return {
             "items": [
                 {"function": f, "warm": False, "expectedColdStartMs": 1000}
-                for f in ("stem-splitter", "music-generator", "text2vox")
+                for f in ("stem-splitter", "music-generator", "text2vox", "vox2vox")
             ]
         }
 
@@ -1667,14 +1724,16 @@ async def test_service_status_on_the_claude_endpoint_reports_only_the_tools_it_s
             doc = (await client.call_tool("service_status", {})).structured_content
             assert [item["function"] for item in doc["items"]] == ["stem-splitter"]
             assert doc["cold"] == ["stem-splitter"]
-            for name in ("generate_music", "music-generator", "text2vox"):
+            for name in ("generate_music", "music-generator", "text2vox", "vox2vox"):
                 refused = await client.call_tool("service_status", {"tool": name})
                 assert "is not an Audial tool" in error_text(refused), name
                 # The tools it suggests instead are the ones this endpoint serves.
                 suggested = error_text(refused).replace(f"'{name}'", "")
-                assert "generate_music" not in suggested and "text2vox" not in suggested
+                for left_out in LEFT_OUT:
+                    assert left_out not in suggested, (name, left_out)
         async with connect(app, KEY_A) as (client, _):
             doc = (await client.call_tool("service_status", {})).structured_content
+            # /mcp holds vox2vox back until its switch is on, so it reports the other three.
             assert len(doc["items"]) == 3 and len(doc["cold"]) == 3
     assert asked == [None, None]
 
@@ -1702,11 +1761,62 @@ async def test_the_chatgpt_endpoint_lists_mashup_only_when_switched_on(tmp_path,
     async with serving(on) as app, connect(app, KEY_A) as (client, _):
         listed = {t.name: t for t in (await client.list_tools()).tools}
         instructions = client.instructions
-    assert set(listed) == EVERY_REMOTE_TOOL and "mashup mixes two songs" in instructions
+    assert (
+        set(listed) == EVERY_REMOTE_TOOL - {"vox2vox"} and "mashup mixes two songs" in instructions
+    )
     tool, same = listed["mashup"], claude["mashup"]
     assert (tool.title, tool.annotations, tool.meta) == (same.title, same.annotations, same.meta)
     assert (tool.description, tool.input_schema) == (same.description, same.input_schema)
     assert tool.meta["openai/fileParams"] == ["song_a_file", "song_b_file"]
+
+
+# --- vox2vox: never on /claude/mcp, and on /mcp only once switched on ---------------------------
+
+
+@pytest.mark.anyio
+async def test_the_chatgpt_endpoint_lists_vox2vox_only_when_switched_on(tmp_path, stdio_settings):
+    voice = {
+        "source_file": attached(),
+        "reference_file": attached(name="voice.wav"),
+        "consent": True,
+    }
+    async with serving(settings_for(tmp_path)) as app:
+        async with connect(app, KEY_A) as (client, _):
+            held = {t.name for t in (await client.list_tools()).tools}
+            held_instructions = client.instructions
+            refused = await client.call_tool("vox2vox", voice)
+        async with connect(app, KEY_A, path=CLAUDE) as (client, _):
+            claude = {t.name for t in (await client.list_tools()).tools}
+    assert "vox2vox" not in held and "vox2vox" not in held_instructions
+    assert refused.is_error and "vox2vox" in error_text(refused).lower()
+    assert "vox2vox" not in claude
+
+    on = settings_for(tmp_path / "on", AUDIAL_MCP_CHATGPT_VOX2VOX="on")
+    assert on.chatgpt_vox2vox is True and on.chatgpt_mashup is False
+    async with serving(on) as app:
+        async with connect(app, KEY_A) as (client, _):
+            listed = {t.name: t for t in (await client.list_tools()).tools}
+            instructions = client.instructions
+        async with connect(app, KEY_A, path=CLAUDE) as (client, _):
+            still_claude = {t.name for t in (await client.list_tools()).tools}
+    assert set(listed) == EVERY_REMOTE_TOOL - {"mashup"}
+    assert "Before vox2vox, ask the user to confirm" in instructions
+    assert listed["vox2vox"].meta["openai/fileParams"] == ["reference_file", "source_file"]
+    assert "vox2vox" not in still_claude
+
+    both = settings_for(
+        tmp_path / "both", AUDIAL_MCP_CHATGPT_MASHUP="on", AUDIAL_MCP_CHATGPT_VOX2VOX="on"
+    )
+    async with serving(both) as app, connect(app, KEY_A) as (client, _):
+        assert {t.name for t in (await client.list_tools()).tools} == EVERY_REMOTE_TOOL
+
+
+def test_the_chatgpt_vox2vox_switch_takes_on_or_off_only(tmp_path):
+    assert settings_for(tmp_path).chatgpt_vox2vox is False
+    assert settings_for(tmp_path, AUDIAL_MCP_CHATGPT_VOX2VOX="off").chatgpt_vox2vox is False
+    assert settings_for(tmp_path, AUDIAL_MCP_CHATGPT_VOX2VOX=" ON ").chatgpt_vox2vox is True
+    with pytest.raises(ValueError, match="AUDIAL_MCP_CHATGPT_VOX2VOX"):
+        settings_for(tmp_path, AUDIAL_MCP_CHATGPT_VOX2VOX="yes")
 
 
 def test_the_chatgpt_mashup_switch_takes_on_or_off_only(tmp_path):

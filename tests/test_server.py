@@ -32,6 +32,7 @@ TOOLS = {
     "sound2serum",
     "text2vox",
     "mashup",
+    "vox2vox",
     "pipeline_status",
     "service_status",
     "usage",
@@ -99,7 +100,7 @@ CLIENT_DESCRIPTION_LIMIT = 2048
 async def test_tool_list(client):
     tools = (await client.list_tools()).tools
     assert {t.name for t in tools} == TOOLS
-    assert len(tools) == len(TOOLS) == 21
+    assert len(tools) == len(TOOLS) == 22
     for tool in tools:
         assert len(tool.description) < CLIENT_DESCRIPTION_LIMIT, tool.name
     assert len(server_mod.INSTRUCTIONS) < CLIENT_DESCRIPTION_LIMIT
@@ -470,6 +471,16 @@ def test_every_release_file_names_the_same_version():
     assert f'dependencies = ["audial-mcp=={version}"]' in bundle
 
 
+def test_the_sdk_floor_has_every_function_the_tools_call():
+    """audial.vox2vox arrived in audial-sdk 2.1.0: an older SDK would install and then fail at
+    the first Vocal to Vocal call."""
+    root = Path(__file__).resolve().parent.parent
+    pyproject = (root / "pyproject.toml").read_text()
+    floor = re.search(r'"audial-sdk>=(\d+)\.(\d+)\.(\d+)"', pyproject)
+    assert floor, "pyproject.toml has no audial-sdk>=X.Y.Z requirement"
+    assert tuple(int(part) for part in floor.groups()) >= (2, 1, 0)
+
+
 @pytest.mark.anyio
 async def test_manifest_matches_server(client):
     """The bundle lists every registered tool, each with its description's first line."""
@@ -675,6 +686,16 @@ SDK_TOOL_ARGS = {
     "sound2serum": {"file_path": "{wav}"},
     "text2vox": {"reference_file": "{wav}", "lyrics": "la la", "midi_file": "{mid}", "seed": 3},
     "mashup": {"song_a_file": "{wav}", "song_b_file": "{wav}", "ableton_project": True},
+    "vox2vox": {
+        "source_file": "{wav}",
+        "reference_file": "{wav}",
+        "consent": True,
+        "mode": "speech",
+        "pitch": -12,
+        "quality": "high",
+        "seed": 7,
+        "separate": True,
+    },
 }
 
 
@@ -855,6 +876,217 @@ async def test_per_note_lyrics_are_passed_through_unchanged(
     assert not result.is_error, result.content[0].text
     assert calls[0][1]["lyrics"] == "amazing|-|-|grace|-|how|sweet|the|sound"
     assert calls[0][1]["lyrics_mode"] == "per_note"
+
+
+# ---------------------------------------------------------------------------
+# vox2vox: a recording in another voice
+# ---------------------------------------------------------------------------
+
+CONSENT_SENTENCE = "This is my voice, or I have permission from the person whose voice it is."
+MCP_CONSENT_REFUSAL = (
+    f'Vocal to Vocal needs consent: set consent: true to confirm "{CONSENT_SENTENCE}"'
+)
+
+
+@pytest.fixture
+def take(tmp_path):
+    f = tmp_path / "My Take.wav"
+    f.write_bytes(b"RIFF")
+    return f
+
+
+@pytest.fixture
+def voice(tmp_path):
+    f = tmp_path / "voice.wav"
+    f.write_bytes(b"RIFF")
+    return f
+
+
+@pytest.mark.anyio
+async def test_vox2vox_passes_every_option_to_the_sdk(client, settings, take, voice, monkeypatch):
+    calls = fake_sdk(monkeypatch, "vox2vox", produce=("vox.wav", "mix.wav"))
+    result = await client.call_tool(
+        "vox2vox",
+        {
+            "source_file": str(take),
+            "reference_file": str(voice),
+            "consent": True,
+            "mode": "speech",
+            "pitch": -12,
+            "quality": "high",
+            "seed": 7,
+            "separate": True,
+        },
+    )
+    assert not result.is_error, result.content[0].text
+    data = result.structured_content
+    assert data["tool"] == "vox2vox"
+    # The job folder is named after the recording, not the voice.
+    assert Path(data["output_dir"]).parent == settings.results_dir / "vox2vox"
+    assert Path(data["output_dir"]).name.endswith("_My_Take")
+    assert sorted(f["name"] for f in data["files"]) == ["mix.wav", "vox.wav"]
+    (_, kwargs) = calls[0]
+    assert kwargs["source_file"] == str(take.resolve())
+    assert kwargs["reference_file"] == str(voice.resolve())
+    assert kwargs["consent"] is True
+    assert (kwargs["mode"], kwargs["pitch"], kwargs["quality"]) == ("speech", -12, "high")
+    assert (kwargs["seed"], kwargs["separate"]) == (7, True)
+    assert kwargs["results_folder"] == data["output_dir"]
+    assert kwargs["max_wait"] == 5 + server_mod.SDK_WAIT_HEADROOM_S
+    assert callable(kwargs["on_progress"])
+
+
+@pytest.mark.anyio
+async def test_vox2vox_defaults_are_the_contract_s(client, take, voice, monkeypatch):
+    calls = fake_sdk(monkeypatch, "vox2vox", produce=("vox.wav",))
+    result = await client.call_tool(
+        "vox2vox", {"source_file": str(take), "reference_file": str(voice), "consent": True}
+    )
+    assert not result.is_error, result.content[0].text
+    (_, kwargs) = calls[0]
+    assert (kwargs["mode"], kwargs["pitch"], kwargs["quality"]) == ("singing", "auto", "standard")
+    assert kwargs["seed"] is None and kwargs["separate"] is False
+
+
+@pytest.mark.anyio
+async def test_vox2vox_without_consent_runs_nothing_and_says_the_sentence(
+    client, settings, take, voice, monkeypatch
+):
+    calls = fake_sdk(monkeypatch, "vox2vox", produce=("vox.wav",))
+    result = await client.call_tool(
+        "vox2vox", {"source_file": str(take), "reference_file": str(voice), "consent": False}
+    )
+    assert result.is_error
+    assert result.content[0].text.endswith(MCP_CONSENT_REFUSAL)
+    assert calls == []
+    assert not (settings.results_dir / "vox2vox").exists()
+
+
+@pytest.mark.anyio
+async def test_vox2vox_requires_consent_in_its_schema(client):
+    tools = {t.name: t for t in (await client.list_tools()).tools}
+    schema = tools["vox2vox"].input_schema
+    assert set(schema["required"]) == {"source_file", "reference_file", "consent"}
+    assert schema["properties"]["consent"]["type"] == "boolean"
+
+
+def test_the_consent_sentence_is_the_sdk_s():
+    from audial.api.constants import VOX2VOX_CONSENT_SENTENCE
+
+    assert server_mod.VOX2VOX_CONSENT == VOX2VOX_CONSENT_SENTENCE == CONSENT_SENTENCE
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize("slot", ["source_file", "reference_file"])
+async def test_vox2vox_refuses_midi_in_either_slot(
+    client, take, voice, tmp_path, monkeypatch, slot
+):
+    mid = tmp_path / "melody.mid"
+    mid.write_bytes(b"MThd")
+    calls = fake_sdk(monkeypatch, "vox2vox", produce=("vox.wav",))
+    args = {"source_file": str(take), "reference_file": str(voice), "consent": True, slot: str(mid)}
+    result = await client.call_tool("vox2vox", args)
+    assert result.is_error and calls == []
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize(
+    "option",
+    [
+        {"pitch": 25},
+        {"pitch": -25},
+        {"pitch": "up"},
+        {"pitch": 1.5},
+        {"mode": "rap"},
+        {"quality": "max"},
+        {"seed": -1},
+        {"seed": 2147483648},
+    ],
+)
+async def test_vox2vox_refuses_options_outside_the_contract(
+    client, take, voice, monkeypatch, option
+):
+    calls = fake_sdk(monkeypatch, "vox2vox", produce=("vox.wav",))
+    args = {"source_file": str(take), "reference_file": str(voice), "consent": True, **option}
+    result = await client.call_tool("vox2vox", args)
+    assert result.is_error and calls == []
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize("pitch", ["auto", 0, 12, -24, 24])
+async def test_vox2vox_takes_auto_or_whole_semitones(client, take, voice, monkeypatch, pitch):
+    calls = fake_sdk(monkeypatch, "vox2vox", produce=("vox.wav",))
+    args = {"source_file": str(take), "reference_file": str(voice), "consent": True, "pitch": pitch}
+    result = await client.call_tool("vox2vox", args)
+    assert not result.is_error, result.content[0].text
+    assert calls[0][1]["pitch"] == pitch
+
+
+@pytest.mark.anyio
+async def test_vox2vox_summary_names_the_files_and_relays_the_warnings(
+    client, take, voice, monkeypatch
+):
+    warning = "The voice recording is longer than 15 s, so its clearest 15 s were used."
+    fake_sdk(
+        monkeypatch,
+        "vox2vox",
+        produce=("vox.wav", "mix.wav"),
+        returns={
+            "execution": {"exeId": "-PvX", "state": "completed"},
+            "vocal": "/r/vox.wav",
+            "mix": "/r/mix.wav",
+            "metadata": {"pitch_shift_applied": -12, "warnings": [warning]},
+            "pitch_shift_applied": -12,
+            "warnings": [warning],
+        },
+    )
+    result = await client.call_tool(
+        "vox2vox",
+        {"source_file": str(take), "reference_file": str(voice), "consent": True, "separate": True},
+    )
+    data = result.structured_content
+    assert data["execution_id"] == "-PvX"
+    summary = data["summary"]
+    assert "vox.wav" in summary and "mix.wav" in summary
+    assert "-12 semitones" in summary
+    assert warning in summary
+    assert data["metadata"]["warnings"] == [warning]
+
+
+@pytest.mark.anyio
+async def test_vox2vox_summary_without_separation_or_shift(client, take, voice, monkeypatch):
+    fake_sdk(
+        monkeypatch,
+        "vox2vox",
+        produce=("vox.wav",),
+        returns={
+            "execution": {"exeId": "-PvY", "state": "completed"},
+            "vocal": "/r/vox.wav",
+            "mix": None,
+            "metadata": {"pitch_shift_applied": 0, "warnings": []},
+            "pitch_shift_applied": 0,
+            "warnings": [],
+        },
+    )
+    result = await client.call_tool(
+        "vox2vox", {"source_file": str(take), "reference_file": str(voice), "consent": True}
+    )
+    summary = result.structured_content["summary"]
+    assert "vox.wav" in summary and "mix.wav" not in summary
+    assert "semitone" not in summary
+
+
+@pytest.mark.anyio
+async def test_the_sdk_s_audio_refusal_reaches_the_model(client, take, voice, monkeypatch):
+    def boom(*args, **kwargs):
+        raise AudialError("The recording is too short: it needs at least 1 s. (AUDIO_INVALID)")
+
+    monkeypatch.setattr(server_mod.audial, "vox2vox", boom)
+    result = await client.call_tool(
+        "vox2vox", {"source_file": str(take), "reference_file": str(voice), "consent": True}
+    )
+    assert result.is_error
+    assert "too short" in result.content[0].text and "AUDIO_INVALID" in result.content[0].text
 
 
 @pytest.mark.anyio

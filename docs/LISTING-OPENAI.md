@@ -10,9 +10,9 @@ plans or upgrades.
 **Before submitting:**
 - OAuth ("Sign in with Audial") is live on api.audialmusic.ai.
 - The server runs at `https://mcp.audialmusic.ai/mcp` (`.do/app-mcp.yaml`). ChatGPT uses this
-  endpoint, with every tool but `mashup` (0.12.0), which it lists only with
-  `AUDIAL_MCP_CHATGPT_MASHUP=on`, once OpenAI approves a plugin version that lists it: the approved
-  version fixes the tool list (`tests/fixtures/chatgpt-tools-list-*.json`). (The Claude listing
+  endpoint, with every tool but `mashup` (0.12.0) and `vox2vox` (0.13.0). It lists each only with
+  its switch on (`AUDIAL_MCP_CHATGPT_MASHUP=on`, `AUDIAL_MCP_CHATGPT_VOX2VOX=on`), once OpenAI
+  approves a plugin version that lists it: the approved version fixes the tool list (`tests/fixtures/chatgpt-tools-list-*.json`). (The Claude listing
   uses `/claude/mcp`, without music and voice generation: `docs/LISTING-CLAUDE.md`.)
 - The privacy policy has the additions in `docs/PRIVACY-CHECKLIST-LISTINGS.md`.
 
@@ -42,17 +42,17 @@ never into the ZIP.
   "$schema": "https://agent-plugins.org/schemas/1.0.0/plugin.schema.json",
   "name": "audial",
   "version": "1.0.0",
-  "description": "Audial's audio tools in ChatGPT: stems, analysis, mastering, MIDI, sample packs, music, synth presets and sung vocals.",
+  "description": "Audial's audio tools in ChatGPT: stems, analysis, mastering, MIDI, sample packs, music, synth presets, sung vocals and voice conversion.",
   "author": { "name": "Audial", "email": "contact@audialmusic.ai", "url": "https://audialmusic.ai" },
   "homepage": "https://audialmusic.ai",
   "license": "MIT",
-  "keywords": ["music", "audio", "stems", "mastering", "midi", "lyrics", "bpm", "key", "sample pack", "synth preset", "vocals", "producer"],
+  "keywords": ["music", "audio", "stems", "mastering", "midi", "lyrics", "bpm", "key", "sample pack", "synth preset", "vocals", "voice", "producer"],
   "extensions": {
     "com.openai": {
       "interface": {
         "displayName": "Audial",
         "shortDescription": "Stems, mastering, MIDI, music",
-        "longDescription": "Audial brings hosted music production tools into ChatGPT. Attach a song, a stem or a single sound to the chat, or give a direct link to the file, and ask in plain words. Audial runs the job on its own servers and gives back download links.\n\nWhat you can do:\n- Split a song into stems (vocals, drums, bass and the rest, or an instrumental), optionally retimed to a new tempo or moved to a new key.\n- Analyse a track: tempo, key and loudness in seconds; sections, bars and a tempo map in about half a minute; energy, danceability and loudness for each section; genre, instrument and mood tags with a written description; and the lyrics as timed lines.\n- Master a finished mix, optionally matching a reference track.\n- Turn audio into MIDI.\n- Build a sample pack of one-shots and loops from a track.\n- Generate music from a text description with the Audial music model: with your lyrics, with lyrics Audial writes from your description, or as an instrumental. Make covers and remixes of audio you have the rights to.\n- Turn one isolated sound into an editable preset for Audial Synth (.vital) or Xfer Serum 2.\n- Sing your lyrics to a melody (MIDI or audio) in a reference voice. The voice must be your own, or you must have the consent of the person whose voice it is.\n\nWho it is for: producers, songwriters, DJs, beatmakers and anyone who works with audio and wants these jobs done in a conversation.\n\nHow it works:\n- Sign in with your Audial account when ChatGPT asks. Jobs run on that account and also appear in your Audial dashboard.\n- Jobs take from a few seconds (tempo and key) to a few minutes (stems, mastering, music). When a job outlasts a reply, ChatGPT says it is still running and checks back for the result.\n- Download links work for 24 hours.\n\nLimitations:\n- Files up to 100 MB: WAV, MP3, AIFF, FLAC, M4A, OGG or AAC audio, and MIDI for melodies.\n- A link must point to the file itself. Web pages and streaming links, such as YouTube or Spotify, can't be used.\n- Presets need one isolated sound, such as a single note or hit, not a loop or a melody.\n- The first job after a quiet period can take a few extra minutes while a server starts.\n- Only use audio you have the rights to.",
+        "longDescription": "Audial brings hosted music production tools into ChatGPT. Attach a song, a stem or a single sound to the chat, or give a direct link to the file, and ask in plain words. Audial runs the job on its own servers and gives back download links.\n\nWhat you can do:\n- Split a song into stems (vocals, drums, bass and the rest, or an instrumental), optionally retimed to a new tempo or moved to a new key.\n- Analyse a track: tempo, key and loudness in seconds; sections, bars and a tempo map in about half a minute; energy, danceability and loudness for each section; genre, instrument and mood tags with a written description; and the lyrics as timed lines.\n- Master a finished mix, optionally matching a reference track.\n- Turn audio into MIDI.\n- Build a sample pack of one-shots and loops from a track.\n- Generate music from a text description with the Audial music model: with your lyrics, with lyrics Audial writes from your description, or as an instrumental. Make covers and remixes of audio you have the rights to.\n- Turn one isolated sound into an editable preset for Audial Synth (.vital) or Xfer Serum 2.\n- Sing your lyrics to a melody (MIDI or audio) in a reference voice. The voice must be your own, or you must have the consent of the person whose voice it is.\n- Change the voice of a recording (Vocal to Vocal): your singing or speech, performed again in a voice you supply, with the same words, timing and melody. For a recording with music behind it, Audial separates the vocal first and also returns it over the original music. The voice must be your own, or you must have the permission of the person whose voice it is, and ChatGPT asks you to confirm that before each new voice.\n\nWho it is for: producers, songwriters, DJs, beatmakers and anyone who works with audio and wants these jobs done in a conversation.\n\nHow it works:\n- Sign in with your Audial account when ChatGPT asks. Jobs run on that account and also appear in your Audial dashboard.\n- Jobs take from a few seconds (tempo and key) to a few minutes (stems, mastering, music). When a job outlasts a reply, ChatGPT says it is still running and checks back for the result.\n- Download links work for 24 hours.\n\nLimitations:\n- Files up to 100 MB: WAV, MP3, AIFF, FLAC, M4A, OGG or AAC audio, and MIDI for melodies.\n- A link must point to the file itself. Web pages and streaming links, such as YouTube or Spotify, can't be used.\n- Presets need one isolated sound, such as a single note or hit, not a loop or a melody.\n- The first job after a quiet period can take a few extra minutes while a server starts.\n- Only use audio you have the rights to.",
         "developerName": "Audial",
         "category": "Design",
         "capabilities": [
@@ -63,7 +63,8 @@ never into the ZIP.
           "Build sample packs",
           "Generate music with the Audial music model",
           "Make synth presets from a sound",
-          "Sing lyrics in your own voice"
+          "Sing lyrics in your own voice",
+          "Change the voice of a recording"
         ],
         "websiteURL": "https://audialmusic.ai",
         "supportURL": "https://audialmusic.ai/resources/support",
@@ -253,6 +254,12 @@ plugin and its listing.
 ## 8. After approval
 
 - Press Publish.
+- 0.13.0 adds `vox2vox` (Vocal to Vocal, "Change the voice of a recording"), held off `/mcp`
+  until `AUDIAL_MCP_CHATGPT_VOX2VOX=on`: switch it on once OpenAI approves a plugin version that
+  lists it, and the daily scan picks it up. The description, long description and capabilities above include it for
+  the next listing update, whose release notes should say so. It asks for the user's consent
+  ("This is my voice, or I have permission from the person whose voice it is.") before it runs,
+  and the first negative test case (imitating a real singer) applies to it too.
 - OpenAI scans the server every day. Keep the tool list and the hints as submitted. A change
   to a tool's behaviour or description may need another review.
 - Record the publish date in `audial-admin/docs/AUDIAL-ASSIST-LAUNCH-TRACKER.md`.

@@ -1,8 +1,16 @@
 # Release checklist
-1. Bump `version` in pyproject.toml and `__version__`; update `server.json`, `bundle/manifest.json` and `bundle/pyproject.toml` (a test checks they agree); update the
-   Claude plugin's `.mcp.json` pin (`uvx audial-mcp==X.Y.Z`) and plugin.json version.
-   If the `audial-sdk` requirement moved, run `uv lock` once that SDK version is on PyPI: until
-   then `uv sync` (and CI) cannot resolve it.
+1. Bump the version in all seven places (`test_every_release_file_names_the_same_version` checks
+   they agree): `version` in `pyproject.toml`, `__version__` in `src/audial_mcp/__init__.py`,
+   `version` and `packages[0].version` in `server.json`, `version` in `bundle/manifest.json`,
+   and `version` and the `audial-mcp==X.Y.Z` pin in `bundle/pyproject.toml`. Then run `uv lock`:
+   `uv.lock` records the project's own version, and the hosted image builds with
+   `uv sync --locked`. If the `audial-sdk` requirement moved, run
+   `uv lock --refresh-package audial-sdk` once that SDK version is on PyPI: until then `uv sync`
+   (and CI, and the hosted image) cannot resolve it.
+   The Claude plugin (AudialAI/audial-claude-plugin) has no pin to bump: since plugin 0.6.0 its
+   `.mcp.json` points at the hosted `https://mcp.audialmusic.ai/claude/mcp`, so it follows the
+   hosted server (step 8), not PyPI. Bump its `plugin.json` version only when its own files
+   (skill, README) change.
 2. `uv run pytest -q`, ruff clean, manual checklist "Prod" section on the previous version.
 3. `git tag -a vX.Y.Z -m "audial-mcp X.Y.Z" && git push origin main vX.Y.Z` → publish workflow.
 4. Verify `pip index versions audial-mcp` / PyPI page; `uvx audial-mcp==X.Y.Z </dev/null`

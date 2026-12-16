@@ -16,6 +16,7 @@ from audial.api.exceptions import AudialAPIError
 from mcp import Client
 
 import audial_mcp.server as server_mod
+from audial_mcp import remote as remote_mode
 from audial_mcp.config import Settings
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -574,9 +575,17 @@ DENYLIST = (
 
 
 @pytest.mark.anyio
-async def test_customer_facing_text_names_no_upstream_engine(client):
+async def test_customer_facing_text_names_no_upstream_engine(client, tmp_path):
+    remote = remote_mode.remote_settings(
+        host="127.0.0.1",
+        port=8000,
+        public_url="https://mcp.example.test",
+        authorization_server=None,
+        env={"AUDIAL_MCP_WORK_DIR": str(tmp_path)},
+    )
     texts = {
         "instructions": server_mod.INSTRUCTIONS,
+        "remote instructions": server_mod._remote_instructions(remote),
         "README.md": (ROOT / "README.md").read_text(),
         "manifest.json": (ROOT / "bundle" / "manifest.json").read_text(),
         "server.json": (ROOT / "server.json").read_text(),

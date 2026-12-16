@@ -20,7 +20,7 @@ from audial_mcp import remote as remote_mode
 DOCS = Path(__file__).resolve().parent.parent / "docs"
 MCP_URL = "https://mcp.audialmusic.ai/mcp"
 # Claude's directory policy 4B excludes music and voice generation, so the Claude listing points
-# at the endpoint without generate_music and text2vox (Zach, 2026-11-28).
+# at the endpoint without generate_music and text2vox (Zach, 2026-11-28), nor vox2vox.
 CLAUDE_URL = "https://mcp.audialmusic.ai/claude/mcp"
 
 # Nothing a listing says may advertise pricing, subscriptions, trials, discounts or promotions.
@@ -140,16 +140,18 @@ def test_the_claude_listing_fits_the_portal(connector):
         assert not SALES.search(text), SALES.search(text).group(0)
 
 
+LEFT_OUT = {"generate_music", "text2vox", "vox2vox"}
+
 # What the Claude endpoint leaves out, in words a listing might use for it.
 GENERATION = re.compile(
     r"music model|generat\w* (?:\w+ )?(?:music|songs?|beats?|tracks?|vocals?)|\bsings?\b|\bsung\b|"
-    r"\bsinging\b|\bvoice|text-to-speech|\bmake an? .*\bbeat\b|generate_music|text2vox",
+    r"\bsinging\b|\bvoice|text-to-speech|\bmake an? .*\bbeat\b|generate_music|text2vox|vox2vox",
     re.IGNORECASE,
 )
 
 
 def test_the_claude_listing_offers_only_what_the_claude_endpoint_serves(connector, claude_tools):
-    assert claude_tools.isdisjoint({"generate_music", "text2vox"})
+    assert claude_tools.isdisjoint(LEFT_OUT)
     texts = (connector["one_liner"], connector["description"], *connector["example_prompts"])
     for text in texts:
         assert not GENERATION.search(text), GENERATION.search(text).group(0)
@@ -160,5 +162,5 @@ def test_the_claude_listing_offers_only_what_the_claude_endpoint_serves(connecto
 
 def test_the_claude_pack_names_every_tool_on_both_sides_of_the_line(claude_tools):
     text = (DOCS / "LISTING-CLAUDE.md").read_text()
-    for name in claude_tools | {"generate_music", "text2vox"}:
+    for name in claude_tools | LEFT_OUT:
         assert f"`{name}`" in text, name

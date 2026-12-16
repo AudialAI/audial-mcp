@@ -38,6 +38,8 @@ FILES = "io.modelcontextprotocol/files"
 MODERN = "2026-07-28"
 DECLARES_UPLOAD = {"extensions": {FILES: {"upload": {}, "download": {}}}}
 FIXTURES = Path(__file__).parent / "fixtures"
+# The tools /claude/mcp neither lists nor names (Claude's directory policy 4B).
+CLAUDE_LEAVES_OUT = ("generate_music", "text2vox", "vox2vox")
 
 # A short but real WAV header and a few samples: what the magic-byte check reads.
 WAV = (
@@ -683,7 +685,35 @@ async def test_the_upload_tool_is_described_the_way_claude_reads_it(tmp_path, st
     assert "any Audial tool" in tool["description"] and "upload:" in tool["description"]
     assert len(tool["description"]) < 2048
     # The Claude endpoint never names what it leaves out.
-    assert "generate_music" not in json.dumps(tool) and "text2vox" not in json.dumps(tool)
+    for name in CLAUDE_LEAVES_OUT:
+        assert name not in json.dumps(tool).lower(), name
+
+
+@pytest.mark.anyio
+async def test_nothing_the_claude_endpoint_says_with_uploads_on_names_a_tool_it_leaves_out(
+    tmp_path, stdio_settings
+):
+    """Uploads add text to /claude/mcp (upload_file, its result, the file arguments that take an
+    upload id): none of it may point at music or voice generation, vox2vox included."""
+    assert server_mod.CLAUDE_OMITTED_TOOLS == set(CLAUDE_LEAVES_OUT)
+    async with serving(settings_for(tmp_path)) as http:
+        texts = [
+            message(await rpc(http, "tools/list", {}))["result"],
+            message(await rpc(http, "tools/list", {}, version="2025-06-18"))["result"],
+            message(await rpc(http, "server/discover", {}))["result"],
+        ]
+        arguments = {"file": file_input(WAV)}
+        asked = message(await call(http, arguments))["result"]
+        [target] = asked["uploads"]
+        assert (await put(http, target, WAV)).status_code == 200
+        done = message(await call(http, arguments, state=asked["requestState"], rid=2))["result"]
+        texts += [asked, done]
+    names = [t["name"] for t in texts[0]["tools"]]
+    assert "upload_file" in names and "stem_split" in names
+    assert done["structuredContent"]["file_id"].startswith("upload:")
+    for text in map(json.dumps, texts):
+        for name in CLAUDE_LEAVES_OUT:
+            assert name not in text.lower(), (name, text[:200])
 
 
 @pytest.mark.anyio
