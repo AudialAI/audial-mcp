@@ -278,6 +278,9 @@ def _for_caller(value: Any) -> Any:
 
 
 def _metadata(raw: Any) -> dict[str, Any]:
+    if _remote is not None:
+        # The caller downloads results from this server's links, never from the file store.
+        raw = remote_mode.strip_storage_links(raw)
     if not isinstance(raw, dict):
         return {"result": _redact(raw)}
     return _redact({k: v for k, v in raw.items() if k != "files"})

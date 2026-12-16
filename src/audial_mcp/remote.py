@@ -538,6 +538,47 @@ _upload_board: contextvars.ContextVar[UploadBoard | None] = contextvars.ContextV
 )
 
 
+# A link into Audial's file store, as run records carry them (plain or signed: the query goes
+# with it).
+_STORAGE_LINK = re.compile(
+    r"https?://(?:[a-z0-9.-]+\.)?(?:storage|firebasestorage)\.googleapis\.com/[^\s\"']*",
+    re.IGNORECASE,
+)
+_STRIPPED = object()
+
+
+def strip_storage_links(value: Any) -> Any:
+    """`value` without links into Audial's file store.
+
+    A caller gets each result as this server's own download link (`files`), so the store's
+    links in a run record are of no use to it: they cost the model tokens, and the user id in
+    them is redacted, which breaks them anyway. A value that is such a link is dropped, and so
+    is a dict or list that held nothing else; a link inside longer text is cut out of it.
+    """
+    stripped = _strip_links(value)
+    if stripped is not _STRIPPED:
+        return stripped
+    if isinstance(value, dict):
+        return {}
+    return [] if isinstance(value, (list, tuple)) else None
+
+
+def _strip_links(value: Any) -> Any:
+    if isinstance(value, dict):
+        kept = {
+            k: v for k, v in ((k, _strip_links(v)) for k, v in value.items()) if v is not _STRIPPED
+        }
+        return _STRIPPED if value and not kept else kept
+    if isinstance(value, (list, tuple)):
+        items = [v for v in (_strip_links(v) for v in value) if v is not _STRIPPED]
+        return _STRIPPED if value and not items else items
+    if isinstance(value, str):
+        if _STORAGE_LINK.fullmatch(value.strip()):
+            return _STRIPPED
+        return _STORAGE_LINK.sub("", value)
+    return value
+
+
 def file_arg(value: Any) -> Any:
     """Pydantic before-validator for file arguments: a file object becomes its link.
 
