@@ -62,6 +62,7 @@ TOOLS = {
     "sound2vital",
     "sound2serum",
     "text2vox",
+    "mashup",
     "pipeline_status",
     "service_status",
     "usage",
@@ -70,6 +71,8 @@ TOOLS = {
     "sign_in",
     "sign_out",
 }
+# /mcp (ChatGPT) holds mashup back until OpenAI approves a plugin version that lists it.
+CHATGPT_TOOLS = (TOOLS - server_mod.LOCAL_ONLY_TOOLS - {"mashup"}) | {"check_job"}
 
 
 def access(key: str) -> AccessToken:
@@ -783,7 +786,7 @@ async def test_an_authorization_server_is_published_for_oauth_clients(tmp_path, 
 async def test_remote_tool_list(tmp_path, stdio_settings):
     async with serving(settings_for(tmp_path)) as app, connect(app, KEY_A) as (client, _):
         tools = {t.name: t for t in (await client.list_tools()).tools}
-        assert set(tools) == TOOLS - server_mod.LOCAL_ONLY_TOOLS | {"check_job"}
+        assert set(tools) == CHATGPT_TOOLS
         for tool in tools.values():
             hints = tool.annotations
             for hint in (hints.read_only_hint, hints.destructive_hint, hints.open_world_hint):
@@ -1435,7 +1438,7 @@ def sse_json(text: str):
 async def test_the_claude_endpoint_lists_every_tool_but_music_and_voice_generation(
     tmp_path, stdio_settings
 ):
-    assert len(EVERY_REMOTE_TOOL) == 18 and len(CLAUDE_TOOLS) == 16
+    assert len(EVERY_REMOTE_TOOL) == 19 and len(CLAUDE_TOOLS) == 17 and len(CHATGPT_TOOLS) == 18
     async with serving(settings_for(tmp_path)) as app:
         async with connect(app, KEY_A, path=CLAUDE) as (client, _):
             claude = {t.name: t for t in (await client.list_tools()).tools}
@@ -1443,13 +1446,15 @@ async def test_the_claude_endpoint_lists_every_tool_but_music_and_voice_generati
         async with connect(app, KEY_A) as (client, _):
             everything = {t.name: t for t in (await client.list_tools()).tools}
     assert set(claude) == CLAUDE_TOOLS
-    assert set(everything) == EVERY_REMOTE_TOOL
+    assert set(everything) == CHATGPT_TOOLS
     # Nothing on the Claude endpoint points at the tools it leaves out.
     for text in [instructions, *(json.dumps(t.model_dump(mode="json")) for t in claude.values())]:
         assert "generate_music" not in text and "text2vox" not in text, text
     assert "download links" in instructions and len(instructions) < 2048
-    # Every tool it keeps is the one /mcp serves.
+    # Every tool it keeps is the one /mcp serves (mashup: once /mcp lists it, below).
     for name, tool in claude.items():
+        if name == "mashup":
+            continue
         same = everything[name]
         assert tool.title == same.title and tool.annotations == same.annotations, name
         assert tool.meta == same.meta, name
@@ -1672,3 +1677,88 @@ async def test_service_status_on_the_claude_endpoint_reports_only_the_tools_it_s
             doc = (await client.call_tool("service_status", {})).structured_content
             assert len(doc["items"]) == 3 and len(doc["cold"]) == 3
     assert asked == [None, None]
+
+
+# --- mashup: on /claude/mcp, and on /mcp only once switched on --------------------------------
+
+
+@pytest.mark.anyio
+async def test_the_chatgpt_endpoint_lists_mashup_only_when_switched_on(tmp_path, stdio_settings):
+    async with serving(settings_for(tmp_path)) as app:
+        async with connect(app, KEY_A) as (client, _):
+            held = {t.name for t in (await client.list_tools()).tools}
+            held_instructions = client.instructions
+            refused = await client.call_tool("mashup", {"song_a_file": attached(),
+                                                        "song_b_file": attached()})  # fmt: skip
+        async with connect(app, KEY_A, path=CLAUDE) as (client, _):
+            claude = {t.name: t for t in (await client.list_tools()).tools}
+            claude_instructions = client.instructions
+    assert "mashup" not in held and "mashup" not in held_instructions
+    assert refused.is_error and "mashup" in error_text(refused).lower()
+    assert "mashup" in claude and "mashup mixes two songs" in claude_instructions
+
+    on = settings_for(tmp_path / "on", AUDIAL_MCP_CHATGPT_MASHUP="on")
+    assert on.chatgpt_mashup is True
+    async with serving(on) as app, connect(app, KEY_A) as (client, _):
+        listed = {t.name: t for t in (await client.list_tools()).tools}
+        instructions = client.instructions
+    assert set(listed) == EVERY_REMOTE_TOOL and "mashup mixes two songs" in instructions
+    tool, same = listed["mashup"], claude["mashup"]
+    assert (tool.title, tool.annotations, tool.meta) == (same.title, same.annotations, same.meta)
+    assert (tool.description, tool.input_schema) == (same.description, same.input_schema)
+    assert tool.meta["openai/fileParams"] == ["song_a_file", "song_b_file"]
+
+
+def test_the_chatgpt_mashup_switch_takes_on_or_off_only(tmp_path):
+    assert settings_for(tmp_path).chatgpt_mashup is False
+    assert settings_for(tmp_path, AUDIAL_MCP_CHATGPT_MASHUP="off").chatgpt_mashup is False
+    assert settings_for(tmp_path, AUDIAL_MCP_CHATGPT_MASHUP=" ON ").chatgpt_mashup is True
+    with pytest.raises(ValueError, match="AUDIAL_MCP_CHATGPT_MASHUP"):
+        settings_for(tmp_path, AUDIAL_MCP_CHATGPT_MASHUP="yes")
+
+
+@pytest.mark.anyio
+async def test_a_hosted_mashup_takes_two_attached_songs_and_returns_links(
+    tmp_path, stdio_settings, web, monkeypatch
+):
+    web.pages["https://files.example.test/f/1"] = FakeResponse(body=WAV)
+    web.pages["https://files.example.test/f/2"] = FakeResponse(body=WAV)
+    seen = []
+
+    def fn(**kwargs):
+        # The downloaded songs are deleted when the job ends, so they are read here.
+        seen.append({k: Path(kwargs[k]).read_bytes() for k in ("song_a", "song_b")})
+        folder = Path(kwargs["results_folder"], "-Pmx1_mashup")
+        folder.mkdir()
+        (folder / "mashup.mp3").write_bytes(b"mix")
+        return {
+            "mashup_id": "-Pmx1",
+            "execution": {"exeId": "-Pmx1", "original": {"url": STORE + "/a.mp3"}},
+            "tempo": {"bpm": 120, "song_a_bpm": 120, "song_b_bpm": 118},
+            "warnings": [],
+        }
+
+    monkeypatch.setattr(server_mod.audial, "mashup", fn)
+    async with (
+        serving(settings_for(tmp_path)) as app,
+        connect(app, KEY_A, path=CLAUDE) as (
+            client,
+            _http,
+        ),
+    ):
+        result = await client.call_tool(
+            "mashup",
+            {
+                "song_a_file": attached(name="beat.wav"),
+                "song_b_file": attached("https://files.example.test/f/2", "vocal.wav"),
+            },
+        )
+    assert not result.is_error, result.content
+    [call] = seen
+    assert call == {"song_a": WAV, "song_b": WAV}
+    data = result.structured_content
+    assert data["metadata"]["execution_id"] == "-Pmx1"
+    assert "googleapis" not in json.dumps(data)
+    [info] = data["files"]
+    assert info["name"] == "-Pmx1_mashup/mashup.mp3" and info["path"].startswith(f"{PUBLIC}/files/")
+    assert "It plays at 120 BPM" in data["summary"]

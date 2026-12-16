@@ -66,11 +66,13 @@ INSTRUCTIONS = (
     "takes about half a minute and returns an analysis_id; audio_features, tag_audio, "
     "get_lyrics and generate_samples take it to add to that analysis (given a file, they run "
     "segment first). Tags, lyrics and sample packs wait a few minutes after a new analysis "
-    "while its stems are made. pipeline_status looks up a pipeline (generate_samples on a "
+    "while its stems are made. mashup: song A gives the beat, song B the vocal. "
+    "pipeline_status looks up a pipeline (generate_samples on a "
     "file) by id. Audial's workers scale to zero, so the first job after an idle period "
     "spends extra time starting one: that shows up as a 'Warming up the machine' progress "
     "line, worth relaying to the user as the reason for the wait; service_status says in "
-    "advance which tools are warm. Every job except analyze counts as one run, and so does "
+    "advance which tools are warm. Every job except analyze counts as one run (mashup: 4), "
+    "and so does "
     "each add-on (audio_features, tag_audio, get_lyrics, generate_samples) on an analysis; "
     "on an account's free runs, an analysis and its add-ons count once. A call refused "
     "before the job starts does not count. Accounts without a subscription get a small free "
@@ -481,7 +483,12 @@ def _job_result(tool: str, raw: Any, output_dir: Path, elapsed: int) -> tuple[Jo
         hours = max(1, _remote.settings.results_ttl_s // 3600)
         note = f" Each file's `path` is its download link, valid for {hours} h."
     summary = f"{tool} finished in {elapsed} s: {len(files)} file(s) in {shown_dir}"
-    advice = _resynth_advice(tool, raw) + _analysis_note(tool, raw) + _music_note(tool, raw)
+    advice = (
+        _resynth_advice(tool, raw)
+        + _analysis_note(tool, raw)
+        + _music_note(tool, raw)
+        + _mashup_note(tool, raw)
+    )
     result = JobResult(
         tool=tool,
         execution_id=_execution_id(raw),
@@ -703,6 +710,8 @@ FILE_PARAMS = frozenset(
         "midi_file",
         "melody_audio_file",
         "word_timestamps_file",
+        "song_a_file",
+        "song_b_file",
     }
 )
 
@@ -1546,6 +1555,115 @@ async def text2vox(
     return await _execute(ctx, "text2vox", plan, relay=relay)
 
 
+MASHUP_SONG = (
+    "A whole song, longer than 30 s and at most 10 minutes, that the user has the rights to."
+)
+
+
+def _mashup_result(result: Any) -> dict[str, Any]:
+    """What a finished mashup tells the model: its id, tempo, keys, length and notes.
+
+    The SDK also returns the run record, whose plan lists every bar of both songs: too long
+    to be worth the model's while, so it stays out.
+    """
+    if not isinstance(result, dict):
+        return {"result": result}
+    shaped: dict[str, Any] = {"execution_id": result.get("mashup_id")}
+    for key in ("tempo", "key", "duration_s", "warnings", "ableton_project_error"):
+        if result.get(key) is not None:
+            shaped[key] = result[key]
+    return shaped
+
+
+def _mashup_note(tool: str, raw: Any) -> str:
+    """A finished mashup's tempo, keys and notes, said in the summary so they reach the user."""
+    if tool != "mashup" or not isinstance(raw, dict):
+        return ""
+    note = ""
+    tempo = raw.get("tempo") if isinstance(raw.get("tempo"), dict) else {}
+    if tempo.get("bpm") is not None:
+        note += (
+            f" It plays at {tempo['bpm']} BPM (song A {tempo.get('song_a_bpm')} BPM, "
+            f"song B {tempo.get('song_b_bpm')} BPM)."
+        )
+    key = raw.get("key") if isinstance(raw.get("key"), dict) else {}
+    if key.get("song_a") or key.get("song_b"):
+        shift = key.get("song_b_semitones")
+        moved = f", song B moved {shift} semitones" if isinstance(shift, int) and shift else ""
+        note += f" Keys: song A {key.get('song_a')}, song B {key.get('song_b')}{moved}."
+    for warning in raw.get("warnings") or []:
+        if isinstance(warning, str):
+            note += f" {warning}"
+    if raw.get("ableton_project_error"):
+        note += f" The Ableton project was not made: {raw['ableton_project_error']}"
+    return note
+
+
+@mcp.tool(title="Mash up two songs", annotations=JOB)
+async def mashup(
+    ctx: Context,
+    song_a_file: Annotated[
+        str,
+        FileArg,
+        Field(
+            description=(
+                f"Song A, which gives the beat (its instrumental). {AUDIO_FILE} {MASHUP_SONG}"
+            )
+        ),
+    ],
+    song_b_file: Annotated[
+        str,
+        FileArg,
+        Field(description=f"Song B, which gives the vocal. {AUDIO_FILE} {MASHUP_SONG}"),
+    ],
+    format: Annotated[
+        Literal["mp3", "wav"],
+        Field(description="Format of the mashup. Default mp3."),
+    ] = "mp3",
+    ableton_project: Annotated[
+        bool,
+        Field(
+            description=(
+                "Also make an Ableton Live project (Live 11 or later): song A and song B on "
+                "their own tracks, warped to song A's bars, with song A's sections as "
+                "locators. It counts as nothing extra. Default false."
+            )
+        ),
+    ] = False,
+) -> JobResult:
+    """Mix two songs into one: song A's beat under song B's vocal, beatmatched and in key.
+
+    Use when the user wants a mashup, or one song's vocal over another song's beat. If it is
+    not clear which song gives the beat and which the vocal, ask. Use only songs the user has
+    the rights to. Takes a few minutes (both songs are analysed and split first) and counts
+    as 4 runs (on an account's free runs it uses all of them); a mashup that fails counts as
+    none. Returns the mashup and song B's vocal as placed in it, and the Live project when
+    asked for. Relay the summary's notes (tempo, keys, a large tempo change) to the user.
+    """
+    relay = ProgressRelay()
+
+    def plan() -> tuple[str, Callable[[Path], Any]]:
+        a = _file(song_a_file, AUDIO_EXTENSIONS, "audio file for song A")
+        b = _file(song_b_file, AUDIO_EXTENSIONS, "audio file for song B")
+
+        def call(out: Path) -> dict[str, Any]:
+            return _mashup_result(
+                audial.mashup(
+                    song_a=str(a),
+                    song_b=str(b),
+                    format=format,
+                    ableton_project=ableton_project,
+                    results_folder=str(out),
+                    on_progress=relay.on_progress,
+                    max_wait=_settings.job_timeout_s + SDK_WAIT_HEADROOM_S,
+                )
+            )
+
+        return slugify(f"{a.stem} x {b.stem}"), call
+
+    return await _execute(ctx, "mashup", plan, relay=relay)
+
+
 # The tools `service_status` reports on, as its `tool` argument lists them.
 STATUS_TOOLS = (
     "stem_split",
@@ -1854,6 +1972,11 @@ LOCAL_ONLY_TOOLS = frozenset({"list_results", "sign_in", "sign_out"})
 # else stays (stem_split, master and generate_samples included). /mcp keeps every tool.
 CLAUDE_OMITTED_TOOLS = frozenset({"generate_music", "text2vox"})
 
+# Tools /mcp (ChatGPT) leaves out until OpenAI approves a plugin version that lists them: the
+# approval fixes the tool list (tests/fixtures/chatgpt-tools-list-*.json), and OpenAI scans the
+# server daily. `AUDIAL_MCP_CHATGPT_MASHUP=on` adds mashup once that version is approved.
+CHATGPT_HELD_TOOLS = frozenset({"mashup"})
+
 REMOTE_FILE_NOTE = (
     'A file the user attached to the chat, or {"download_url": "https://...", "file_id": '
     '"any id"} for a file at a public https link (the link to the file itself).'
@@ -1885,6 +2008,12 @@ def _remote_instructions(
         else "Only use audio the user has the rights to, and for text2vox a reference voice "
         "that is the user's own or one whose owner has given consent. "
     )
+    mashup = (
+        ""
+        if "mashup" in omit
+        else "mashup mixes two songs: song A gives the beat, song B the vocal; ask which is "
+        "which when it is not clear. "
+    )
     return (
         "Audial runs hosted audio tools on the user's Audial account. Give each tool its audio "
         "as a file the user attached to the chat, or as an https link to the file itself. "
@@ -1900,6 +2029,7 @@ def _remote_instructions(
         "that shows up as a 'Warming up the machine' line, worth relaying as the reason for "
         "the wait; service_status says in advance which tools are warm. If a tool says the "
         "account has no runs left, pass that on as it is. "
+        f"{mashup}"
         f"{rights}"
         "sound2vital and sound2serum model one isolated sound: a loop, melody or drum pattern "
         "gives a poor preset, so say so before running one and suggest trimming it to one "
@@ -1987,7 +2117,12 @@ def create_http_app(
     verifier = verifier or remote_mode.AudialKeyVerifier()
     remote.verifier = verifier
     endpoints = [
-        remote_mode.Endpoint(remote_mode.MCP_PATH, _remote_server(settings)),
+        remote_mode.Endpoint(
+            remote_mode.MCP_PATH,
+            _remote_server(
+                settings, omit=frozenset() if settings.chatgpt_mashup else CHATGPT_HELD_TOOLS
+            ),
+        ),
         remote_mode.Endpoint(
             remote_mode.CLAUDE_MCP_PATH,
             _remote_server(settings, omit=CLAUDE_OMITTED_TOOLS, uploads=remote.uploads),

@@ -162,6 +162,9 @@ class RemoteSettings:
     max_results_bytes: int | None = None
     # Who gets `upload_file` on /claude/mcp (Claude's file uploads): nobody by default.
     claude_uploads: UploadGate = UploadGate()
+    # Whether /mcp (ChatGPT) lists `mashup`. OpenAI's approval of the plugin fixes its tool list,
+    # so a new tool waits until a plugin version listing it is approved: off by default.
+    chatgpt_mashup: bool = False
 
 
 def remote_settings(
@@ -207,7 +210,16 @@ def remote_settings(
         domain_challenge=(env.get("AUDIAL_MCP_DOMAIN_CHALLENGE") or "").strip() or None,
         max_results_bytes=cap if cap_mb else None,
         claude_uploads=parse_gate(env.get("AUDIAL_MCP_CLAUDE_UPLOADS")),
+        chatgpt_mashup=_switch(env, "AUDIAL_MCP_CHATGPT_MASHUP"),
     )
+
+
+def _switch(env: Mapping[str, str], name: str) -> bool:
+    """An on/off setting: `on` or `off`, unset meaning off. Anything else stops the server."""
+    raw = (env.get(name) or "off").strip().lower()
+    if raw not in ("on", "off"):
+        raise ValueError(f"{name} must be on or off, got {raw!r}")
+    return raw == "on"
 
 
 def _positive(env: Mapping[str, str], name: str, default: int) -> int:

@@ -38,6 +38,7 @@ EXPECTED = {
     "sound2vital": JOB,
     "sound2serum": JOB,
     "text2vox": JOB,
+    "mashup": JOB,
     "service_status": ACCOUNT_READ,
     "usage": ACCOUNT_READ,
     "pipeline_status": ACCOUNT_READ,
@@ -112,7 +113,7 @@ async def test_the_claude_endpoint_keeps_every_tool_s_title_and_hints(tmp_path, 
     ).list_tools()
     assert server_mod.CLAUDE_OMITTED_TOOLS == {"generate_music", "text2vox"}
     assert {t.name for t in claude} == set(everything) - {"generate_music", "text2vox"}
-    assert len(claude) == 16
+    assert len(claude) == 17
     for tool in claude:
         _check(tool)
         same = everything[tool.name]
@@ -135,7 +136,7 @@ async def test_the_claude_endpoint_s_upload_tool_has_a_title_and_the_decided_hin
     claude = await server_mod._remote_server(
         settings, omit=server_mod.CLAUDE_OMITTED_TOOLS, uploads=board
     ).list_tools()
-    assert len(claude) == 17
+    assert len(claude) == 18
     for tool in claude:
         _check(tool)
     [upload] = [t for t in claude if t.name == "upload_file"]

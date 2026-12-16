@@ -73,6 +73,7 @@ page. A key set this way takes priority over a saved sign-in.
 | `sound2vital` | One isolated sound → editable Audial Synth (Vital) preset. Not for loops or melodies |
 | `sound2serum` | One isolated sound → editable Xfer Serum 2 (.SerumPreset) preset. Not for loops or melodies |
 | `text2vox` | Lyrics + reference voice → sung vocal and MIDI |
+| `mashup` | Two songs → one: song A's beat under song B's vocal, beatmatched and in key, optionally with an Ableton Live project |
 | `pipeline_status` | Look up a pipeline by id: its state, each step, and the outputs so far |
 | `service_status` | Which tools have a worker awake right now, and what a cold start will cost |
 | `usage` | This month's API usage: plan, limit, calls used and left, reset time |
@@ -254,6 +255,7 @@ It works differently from the local server:
 | `AUDIAL_MCP_MAX_RESULTS_MB` (past this, the oldest results go before they expire) | no cap |
 | `AUDIAL_MCP_DOMAIN_CHALLENGE` (the domain-verification token ChatGPT's plugin portal gives) | none |
 | `AUDIAL_MCP_CLAUDE_UPLOADS` (who gets `upload_file` on `/claude/mcp`: `off`, Audial user ids comma-separated, or `all`; any other value stops the server) | `off` |
+| `AUDIAL_MCP_CHATGPT_MASHUP` (`on` lists `mashup` on `/mcp` too, once a ChatGPT plugin version that lists it is approved; `off` or `on`, any other value stops the server; `/claude/mcp` and the local server always have it) | `off` |
 
 Jobs, results and uploaded files are kept by the process and its work folder, so run one
 instance.
