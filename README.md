@@ -74,7 +74,7 @@ page. A key set this way takes priority over a saved sign-in.
 | `sound2serum` | One isolated sound → editable Xfer Serum 2 (.SerumPreset) preset. Not for loops or melodies |
 | `text2vox` | Lyrics + reference voice → sung vocal and MIDI |
 | `mashup` | Two songs → one: song A's beat under song B's vocal, beatmatched and in key, optionally with an Ableton Live project |
-| `add_vocals` | Your instrumental + lyrics (+ a style) → the beat with vocals sung over it, and the vocal alone, both exactly the beat's length and starting with it (4 credits) |
+| `add_vocals` | Your instrumental (30 s to 6 min) + lyrics (+ a style) → the beat with vocals sung over it, and the vocal alone, both exactly the beat's length and starting with it; any notes on the result come in the summary (4 credits, several minutes) |
 | `vox2vox` | Your recording + a voice → the same performance in that voice (Vocal to Vocal); asks for the user's consent first |
 | `pipeline_status` | Look up a pipeline by id: its state, each step, and the outputs so far |
 | `service_status` | Which tools have a worker awake right now, and what a cold start will cost |

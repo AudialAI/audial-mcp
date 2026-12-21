@@ -97,7 +97,7 @@
     },
     {
       "name": "add_vocals",
-      "description": "Sings the given lyrics over the user's own instrumental and returns the beat with vocals plus the vocal alone. Both are the beat's exact length and start with it, so they line up when placed together. The beat is not changed. Costs 4 credits. Needs lyrics."
+      "description": "Sings the given lyrics over the user's own instrumental and returns the beat with vocals plus the vocal alone. Both are the beat's exact length and start with it, so they line up when placed together. The beat is not changed. Costs 4 credits. Takes several minutes. Needs lyrics."
     },
     {
       "name": "service_status",

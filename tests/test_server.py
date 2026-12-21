@@ -1239,9 +1239,82 @@ async def test_add_vocals_is_a_file_param_tool(client):
         "Sings the given lyrics over the user's own instrumental and returns the beat with "
         "vocals plus the vocal alone. Both are the beat's exact length and start with it, so "
         "they line up when placed together. The beat is not changed. Costs 4 credits. "
-        "Needs lyrics."
+        "Takes several minutes. Needs lyrics."
     )
     props = tool.input_schema["properties"]
     assert set(props) == {"beat", "lyrics", "style", "vocal_language", "audio_format"}
     assert set(tool.input_schema["required"]) == {"beat", "lyrics"}
     assert props["audio_format"]["enum"] == ["mp3", "wav"]
+
+
+@pytest.mark.anyio
+async def test_add_vocals_beat_states_its_bounds_and_lyrics_are_never_written_unasked(client):
+    tool = next(t for t in (await client.list_tools()).tools if t.name == "add_vocals")
+    props = tool.input_schema["properties"]
+    assert "30 s to 6 minutes" in props["beat"]["description"]
+    assert "a few minutes" not in props["beat"]["description"]
+    lyrics = props["lyrics"]["description"]
+    assert "never invent" not in lyrics
+    assert "only when the user asks" in lyrics and "show them" in lyrics
+
+
+@pytest.mark.anyio
+async def test_add_vocals_vocal_language_is_one_of_the_codes_the_api_takes(
+    client, wav, monkeypatch
+):
+    tool = next(t for t in (await client.list_tools()).tools if t.name == "add_vocals")
+    language = tool.input_schema["properties"]["vocal_language"]
+    assert language["enum"] == [
+        "en", "zh", "ja", "ko", "es", "fr", "de", "pt", "it", "ru", "ar", "hi", "unknown",
+    ]  # fmt: skip
+    assert language["default"] == "en"
+    calls = fake_sdk(monkeypatch, "add_vocals", produce=("b_with_vocals.mp3",))
+    refused = await client.call_tool(
+        "add_vocals", {"beat": str(wav), "lyrics": "oh", "vocal_language": "xx"}
+    )
+    assert refused.is_error and calls == []
+
+
+@pytest.mark.anyio
+async def test_add_vocals_relays_the_sdks_warnings_in_the_summary(client, wav, monkeypatch):
+    note = (
+        "Audial read the beat at 120 BPM and the vocal at 99 BPM, so the vocal was not stretched."
+    )
+    returns = {
+        "exe_id": "-Pav2",
+        "mix": "x/b_with_vocals.mp3",
+        "vocal": "x/b_vocals.mp3",
+        "bpm": 120.0,
+        "key": None,
+        "warnings": [note],
+        "files_folder": "x",
+    }
+    fake_sdk(
+        monkeypatch, "add_vocals", produce=("b_with_vocals.mp3", "b_vocals.mp3"), returns=returns
+    )
+
+    result = await client.call_tool("add_vocals", {"beat": str(wav), "lyrics": "oh"})
+
+    assert not result.is_error, result.content[0].text
+    data = result.structured_content
+    assert note in data["summary"]
+    assert "line up" not in data["summary"]
+    assert data["metadata"]["warnings"] == [note]
+
+
+@pytest.mark.anyio
+async def test_add_vocals_without_warnings_says_the_vocal_lines_up(client, wav, monkeypatch):
+    returns = {
+        "exe_id": "-Pav3",
+        "mix": "x/b_with_vocals.mp3",
+        "vocal": "x/b_vocals.mp3",
+        "warnings": [],
+    }
+    fake_sdk(
+        monkeypatch, "add_vocals", produce=("b_with_vocals.mp3", "b_vocals.mp3"), returns=returns
+    )
+
+    result = await client.call_tool("add_vocals", {"beat": str(wav), "lyrics": "oh"})
+
+    summary = result.structured_content["summary"]
+    assert "line up" in summary and "Notes" not in summary

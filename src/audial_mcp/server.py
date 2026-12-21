@@ -1695,8 +1695,14 @@ async def vox2vox(
 ADD_VOCALS_DESCRIPTION = (
     "Sings the given lyrics over the user's own instrumental and returns the beat with vocals "
     "plus the vocal alone. Both are the beat's exact length and start with it, so they line up "
-    "when placed together. The beat is not changed. Costs 4 credits. Needs lyrics."
+    "when placed together. The beat is not changed. Costs 4 credits. Takes several minutes. "
+    "Needs lyrics."
 )
+
+# The languages the lyrics can be sung in; `unknown` lets Audial tell from the lyrics.
+VocalLanguage = Literal[
+    "en", "zh", "ja", "ko", "es", "fr", "de", "pt", "it", "ru", "ar", "hi", "unknown"
+]
 
 MASHUP_SONG = (
     "A whole song, longer than 30 s and at most 10 minutes, that the user has the rights to."
@@ -1821,25 +1827,35 @@ def _add_vocals_result(result: Any) -> dict[str, Any]:
     for key in ("bpm", "key"):
         if result.get(key) is not None:
             shaped[key] = result[key]
+    warnings = result.get("warnings")
+    if isinstance(warnings, list):
+        shaped["warnings"] = [w for w in warnings if isinstance(w, str) and w]
     return shaped
 
 
 def _add_vocals_note(tool: str, raw: Any) -> str:
-    """Which file is which for Add Vocals, and where the vocal goes in a project."""
+    """Which file is which for Add Vocals, where the vocal goes in a project, and the notes.
+
+    A note (the vocal not stretched to the beat's tempo, say) is said as it is, and then the
+    summary does not promise that the vocal lines up.
+    """
     if tool != "add_vocals" or not isinstance(raw, dict):
         return ""
     mix, vocal = raw.get("mix"), raw.get("vocal")
-    if not (mix and vocal):
-        return ""
-    note = (
-        f" {mix} is the beat with the vocals on it; {vocal} is the vocal alone. Both are exactly"
-        " the beat's length and start with it, so the vocal can go on its own track at the"
-        " beat's position and line up."
-    )
+    warnings = [w for w in raw.get("warnings") or [] if isinstance(w, str) and w]
+    note = ""
+    if mix and vocal:
+        note = (
+            f" {mix} is the beat with the vocals on it; {vocal} is the vocal alone. Both are"
+            " exactly the beat's length and start with it, so the vocal can go on its own track"
+            " at the beat's position" + ("." if warnings else " and line up.")
+        )
     tempo = f"{raw['bpm']} BPM" if raw.get("bpm") is not None else ""
     key = str(raw["key"]) if raw.get("key") else ""
     if tempo or key:
         note += f" The beat is at {' in '.join(x for x in (tempo, key) if x)}."
+    if warnings:
+        note += " Notes on the result, to tell the user: " + " ".join(warnings)
     return note
 
 
@@ -1855,8 +1871,8 @@ async def add_vocals(
         FileArg,
         Field(
             description=(
-                "The user's own instrumental (the beat), a whole beat of up to a few minutes "
-                f"that the user has the rights to. {AUDIO_FILE}"
+                "The user's own instrumental (the beat), 30 s to 6 minutes long, that the user "
+                f"has the rights to. {AUDIO_FILE}"
             )
         ),
     ],
@@ -1864,8 +1880,9 @@ async def add_vocals(
         str,
         Field(
             description=(
-                "The words to sing, as the user wrote them. Required: ask the user for them "
-                "if they have not given any; never invent lyrics."
+                "The words to sing. Required: ask the user for them if they have not given "
+                "any. Write lyrics only when the user asks you to, and show them to the user "
+                "before running."
             )
         ),
     ],
@@ -1878,8 +1895,12 @@ async def add_vocals(
         ),
     ] = None,
     vocal_language: Annotated[
-        str,
-        Field(description="Language code of the lyrics, e.g. 'en', 'es', 'ja'. Default 'en'."),
+        VocalLanguage,
+        Field(
+            description=(
+                "Language code of the lyrics; 'unknown' lets it be told from them. Default 'en'."
+            )
+        ),
     ] = "en",
     audio_format: Annotated[
         Literal["mp3", "wav"],
