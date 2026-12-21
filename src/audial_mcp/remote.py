@@ -167,6 +167,8 @@ class RemoteSettings:
     chatgpt_mashup: bool = False
     # The same for `vox2vox` (Vocal to Vocal, 0.13.0).
     chatgpt_vox2vox: bool = False
+    # The same for `add_vocals` (Add Vocals, 0.14.0).
+    chatgpt_add_vocals: bool = False
 
 
 def remote_settings(
@@ -214,6 +216,7 @@ def remote_settings(
         claude_uploads=parse_gate(env.get("AUDIAL_MCP_CLAUDE_UPLOADS")),
         chatgpt_mashup=_switch(env, "AUDIAL_MCP_CHATGPT_MASHUP"),
         chatgpt_vox2vox=_switch(env, "AUDIAL_MCP_CHATGPT_VOX2VOX"),
+        chatgpt_add_vocals=_switch(env, "AUDIAL_MCP_CHATGPT_ADD_VOCALS"),
     )
 
 

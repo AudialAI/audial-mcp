@@ -39,7 +39,7 @@ MODERN = "2026-07-28"
 DECLARES_UPLOAD = {"extensions": {FILES: {"upload": {}, "download": {}}}}
 FIXTURES = Path(__file__).parent / "fixtures"
 # The tools /claude/mcp neither lists nor names (Claude's directory policy 4B).
-CLAUDE_LEAVES_OUT = ("generate_music", "text2vox", "vox2vox")
+CLAUDE_LEAVES_OUT = ("generate_music", "text2vox", "vox2vox", "add_vocals")
 
 # A short but real WAV header and a few samples: what the magic-byte check reads.
 WAV = (

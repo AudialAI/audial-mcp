@@ -74,6 +74,7 @@ page. A key set this way takes priority over a saved sign-in.
 | `sound2serum` | One isolated sound → editable Xfer Serum 2 (.SerumPreset) preset. Not for loops or melodies |
 | `text2vox` | Lyrics + reference voice → sung vocal and MIDI |
 | `mashup` | Two songs → one: song A's beat under song B's vocal, beatmatched and in key, optionally with an Ableton Live project |
+| `add_vocals` | Your instrumental + lyrics (+ a style) → the beat with vocals sung over it, and the vocal alone, both exactly the beat's length and starting with it (4 credits) |
 | `vox2vox` | Your recording + a voice → the same performance in that voice (Vocal to Vocal); asks for the user's consent first |
 | `pipeline_status` | Look up a pipeline by id: its state, each step, and the outputs so far |
 | `service_status` | Which tools have a worker awake right now, and what a cold start will cost |
@@ -286,6 +287,7 @@ It works differently from the local server:
 | `AUDIAL_MCP_CLAUDE_UPLOADS` (who gets `upload_file` on `/claude/mcp`: `off`, Audial user ids comma-separated, or `all`; any other value stops the server) | `off` |
 | `AUDIAL_MCP_CHATGPT_MASHUP` (`on` lists `mashup` on `/mcp` too, once a ChatGPT plugin version that lists it is approved; `off` or `on`, any other value stops the server; `/claude/mcp` and the local server always have it) | `off` |
 | `AUDIAL_MCP_CHATGPT_VOX2VOX` (`on` lists `vox2vox` on `/mcp` too, once a ChatGPT plugin version that lists it is approved; `off` or `on`, any other value stops the server; the local server always has it, `/claude/mcp` never does) | `off` |
+| `AUDIAL_MCP_CHATGPT_ADD_VOCALS` (`on` lists `add_vocals` on `/mcp` too, once a ChatGPT plugin version that lists it is approved; `off` or `on`, any other value stops the server; the local server always has it, `/claude/mcp` never does) | `off` |
 
 Jobs, results and uploaded files are kept by the process and its work folder, so run one
 instance.

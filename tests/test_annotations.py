@@ -40,6 +40,7 @@ EXPECTED = {
     "text2vox": JOB,
     "mashup": JOB,
     "vox2vox": JOB,
+    "add_vocals": JOB,
     "service_status": ACCOUNT_READ,
     "usage": ACCOUNT_READ,
     "pipeline_status": ACCOUNT_READ,
@@ -112,9 +113,14 @@ async def test_the_claude_endpoint_keeps_every_tool_s_title_and_hints(tmp_path, 
     claude = await server_mod._remote_server(
         settings, omit=server_mod.CLAUDE_OMITTED_TOOLS
     ).list_tools()
-    assert server_mod.CLAUDE_OMITTED_TOOLS == {"generate_music", "text2vox", "vox2vox"}
+    assert server_mod.CLAUDE_OMITTED_TOOLS == {
+        "generate_music",
+        "text2vox",
+        "vox2vox",
+        "add_vocals",
+    }
     assert {t.name for t in claude} == set(everything) - server_mod.CLAUDE_OMITTED_TOOLS
-    assert len(everything) == 20 and len(claude) == 17
+    assert len(everything) == 21 and len(claude) == 17
     for tool in claude:
         _check(tool)
         same = everything[tool.name]

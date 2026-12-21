@@ -397,6 +397,7 @@ SDK_POLLING_TOOLS = {
     "sound2vital": {"file_path": "{wav}"},
     "sound2serum": {"file_path": "{wav}"},
     "text2vox": {"reference_file": "{wav}", "lyrics": "la la", "midi_file": "{mid}"},
+    "add_vocals": {"beat": "{wav}", "lyrics": "la la"},
     "vox2vox": {"source_file": "{wav}", "reference_file": "{wav}", "consent": True},
 }
 
