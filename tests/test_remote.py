@@ -64,6 +64,7 @@ TOOLS = {
     "text2vox",
     "mashup",
     "vox2vox",
+    "add_vocals",
     "pipeline_status",
     "service_status",
     "usage",
@@ -73,7 +74,9 @@ TOOLS = {
     "sign_out",
 }
 # /mcp (ChatGPT) holds mashup back until OpenAI approves a plugin version that lists it.
-CHATGPT_TOOLS = (TOOLS - server_mod.LOCAL_ONLY_TOOLS - {"mashup", "vox2vox"}) | {"check_job"}
+CHATGPT_TOOLS = (TOOLS - server_mod.LOCAL_ONLY_TOOLS - {"mashup", "vox2vox", "add_vocals"}) | {
+    "check_job"
+}
 
 
 def access(key: str) -> AccessToken:
@@ -1426,7 +1429,7 @@ async def test_an_api_refusal_turns_the_next_request_into_a_401(
 
 CLAUDE = "/claude/mcp"
 EVERY_REMOTE_TOOL = (TOOLS - server_mod.LOCAL_ONLY_TOOLS) | {"check_job"}
-LEFT_OUT = {"generate_music", "text2vox", "vox2vox"}
+LEFT_OUT = {"generate_music", "text2vox", "vox2vox", "add_vocals"}
 CLAUDE_TOOLS = EVERY_REMOTE_TOOL - LEFT_OUT
 
 
@@ -1440,7 +1443,7 @@ def sse_json(text: str):
 async def test_the_claude_endpoint_lists_every_tool_but_music_and_voice_generation(
     tmp_path, stdio_settings
 ):
-    assert len(EVERY_REMOTE_TOOL) == 20 and len(CLAUDE_TOOLS) == 17 and len(CHATGPT_TOOLS) == 18
+    assert len(EVERY_REMOTE_TOOL) == 21 and len(CLAUDE_TOOLS) == 17 and len(CHATGPT_TOOLS) == 18
     async with serving(settings_for(tmp_path)) as app:
         async with connect(app, KEY_A, path=CLAUDE) as (client, _):
             claude = {t.name: t for t in (await client.list_tools()).tools}
@@ -1474,6 +1477,7 @@ async def test_the_claude_endpoint_refuses_music_and_voice_generation_like_an_un
     fake_job(monkeypatch, "generate_music", seen=seen)
     fake_job(monkeypatch, "text2vox", seen=seen)
     fake_job(monkeypatch, "vox2vox", seen=seen)
+    fake_job(monkeypatch, "add_vocals", seen=seen)
     headers = {**MCP_HEADERS, "authorization": f"Bearer {KEY_A}",
                "mcp-protocol-version": "2025-06-18"}  # fmt: skip
     attempts = {
@@ -1488,6 +1492,7 @@ async def test_the_claude_endpoint_refuses_music_and_voice_generation_like_an_un
             "reference_file": attached(name="voice.wav"),
             "consent": True,
         },
+        "add_vocals": {"beat": attached(), "lyrics": "la la"},
     }
 
     async with serving(settings_for(tmp_path)) as app, raw_http(app) as http:
@@ -1762,7 +1767,8 @@ async def test_the_chatgpt_endpoint_lists_mashup_only_when_switched_on(tmp_path,
         listed = {t.name: t for t in (await client.list_tools()).tools}
         instructions = client.instructions
     assert (
-        set(listed) == EVERY_REMOTE_TOOL - {"vox2vox"} and "mashup mixes two songs" in instructions
+        set(listed) == EVERY_REMOTE_TOOL - {"vox2vox", "add_vocals"}
+        and "mashup mixes two songs" in instructions
     )
     tool, same = listed["mashup"], claude["mashup"]
     assert (tool.title, tool.annotations, tool.meta) == (same.title, same.annotations, same.meta)
@@ -1799,7 +1805,7 @@ async def test_the_chatgpt_endpoint_lists_vox2vox_only_when_switched_on(tmp_path
             instructions = client.instructions
         async with connect(app, KEY_A, path=CLAUDE) as (client, _):
             still_claude = {t.name for t in (await client.list_tools()).tools}
-    assert set(listed) == EVERY_REMOTE_TOOL - {"mashup"}
+    assert set(listed) == EVERY_REMOTE_TOOL - {"mashup", "add_vocals"}
     assert "Before vox2vox, ask the user to confirm" in instructions
     assert listed["vox2vox"].meta["openai/fileParams"] == ["reference_file", "source_file"]
     assert "vox2vox" not in still_claude
@@ -1808,7 +1814,53 @@ async def test_the_chatgpt_endpoint_lists_vox2vox_only_when_switched_on(tmp_path
         tmp_path / "both", AUDIAL_MCP_CHATGPT_MASHUP="on", AUDIAL_MCP_CHATGPT_VOX2VOX="on"
     )
     async with serving(both) as app, connect(app, KEY_A) as (client, _):
-        assert {t.name for t in (await client.list_tools()).tools} == EVERY_REMOTE_TOOL
+        assert {t.name for t in (await client.list_tools()).tools} == (
+            EVERY_REMOTE_TOOL - {"add_vocals"}
+        )
+
+
+@pytest.mark.anyio
+async def test_add_vocals_is_held_from_the_chatgpt_endpoint_unless_its_switch_is_on(
+    tmp_path, stdio_settings
+):
+    sing = {"beat": attached(), "lyrics": "la la"}
+    async with serving(settings_for(tmp_path)) as app:
+        async with connect(app, KEY_A) as (client, _):
+            held = {t.name for t in (await client.list_tools()).tools}
+            held_instructions = client.instructions
+            refused = await client.call_tool("add_vocals", sing)
+    assert "add_vocals" not in held and "add_vocals" not in held_instructions
+    assert refused.is_error and "add_vocals" in error_text(refused).lower()
+
+    on = settings_for(tmp_path / "on", AUDIAL_MCP_CHATGPT_ADD_VOCALS="on")
+    assert on.chatgpt_add_vocals is True
+    assert on.chatgpt_mashup is False and on.chatgpt_vox2vox is False
+    async with serving(on) as app, connect(app, KEY_A) as (client, _):
+        listed = {t.name: t for t in (await client.list_tools()).tools}
+        instructions = client.instructions
+    assert set(listed) == EVERY_REMOTE_TOOL - {"mashup", "vox2vox"}
+    assert listed["add_vocals"].meta["openai/fileParams"] == ["beat"]
+    assert "add_vocals" in instructions
+
+
+@pytest.mark.anyio
+async def test_add_vocals_is_never_listed_on_the_claude_endpoint(tmp_path, stdio_settings):
+    async with serving(settings_for(tmp_path, AUDIAL_MCP_CHATGPT_ADD_VOCALS="on")) as app:
+        async with connect(app, KEY_A, path=CLAUDE) as (client, _):
+            claude = {t.name for t in (await client.list_tools()).tools}
+            instructions = client.instructions
+            refused = await client.call_tool("add_vocals", {"beat": attached(), "lyrics": "la"})
+    assert "add_vocals" not in claude and "add_vocals" not in instructions
+    assert "add_vocals" in server_mod.CLAUDE_OMITTED_TOOLS
+    assert refused.is_error and "add_vocals" in error_text(refused).lower()
+
+
+def test_the_chatgpt_add_vocals_switch_takes_on_or_off_only(tmp_path):
+    assert settings_for(tmp_path).chatgpt_add_vocals is False
+    assert settings_for(tmp_path, AUDIAL_MCP_CHATGPT_ADD_VOCALS="off").chatgpt_add_vocals is False
+    assert settings_for(tmp_path, AUDIAL_MCP_CHATGPT_ADD_VOCALS=" ON ").chatgpt_add_vocals is True
+    with pytest.raises(ValueError, match="AUDIAL_MCP_CHATGPT_ADD_VOCALS"):
+        settings_for(tmp_path, AUDIAL_MCP_CHATGPT_ADD_VOCALS="yes")
 
 
 def test_the_chatgpt_vox2vox_switch_takes_on_or_off_only(tmp_path):

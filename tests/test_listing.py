@@ -140,7 +140,7 @@ def test_the_claude_listing_fits_the_portal(connector):
         assert not SALES.search(text), SALES.search(text).group(0)
 
 
-LEFT_OUT = {"generate_music", "text2vox", "vox2vox"}
+LEFT_OUT = {"generate_music", "text2vox", "vox2vox", "add_vocals"}
 
 # What the Claude endpoint leaves out, in words a listing might use for it.
 GENERATION = re.compile(

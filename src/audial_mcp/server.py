@@ -67,16 +67,17 @@ INSTRUCTIONS = (
     "tag_audio, get_lyrics and generate_samples take it to add to that analysis (given a file, "
     "they run segment first). Tags, lyrics and sample packs wait a few minutes after a new "
     "analysis while its stems are made. mashup: song A gives the beat, song B the vocal. "
-    "pipeline_status looks up a pipeline (generate_samples on a file) by id. Audial's "
+    "add_vocals needs lyrics. "
+    "pipeline_status looks up a pipeline by id. Audial's "
     "workers scale to zero, so the first job after an idle period "
     "spends extra time starting one: that shows up as a 'Warming up the machine' progress "
     "line, worth relaying to the user as the reason for the wait; service_status says in "
-    "advance which tools are warm. Every job except analyze counts as one run (mashup: 4), "
-    "and so does "
+    "advance which tools are warm. Every job except analyze counts as one run "
+    "(mashup, add_vocals: 4), and so does "
     "each add-on (audio_features, tag_audio, get_lyrics, generate_samples) on an analysis; "
     "on an account's free runs, an analysis and its add-ons count once. A call refused "
     "before the job starts does not count. Accounts without a subscription get a small free "
-    "allowance and then need a subscription: relay the error text if one is returned. "
+    "allowance, then need a subscription: relay the error text if one is returned. "
     "No API key is needed: if the user is not signed in, the first tool call "
     "opens a sign-in page in their browser and continues once they approve. If a tool instead "
     "returns a sign-in link, give the user that link and the code, and retry when they say "
@@ -502,6 +503,7 @@ def _job_result(tool: str, raw: Any, output_dir: Path, elapsed: int) -> tuple[Jo
         + _music_note(tool, raw)
         + _vox_note(tool, raw)
         + _mashup_note(tool, raw)
+        + _add_vocals_note(tool, raw)
     )
     result = JobResult(
         tool=tool,
@@ -726,6 +728,7 @@ FILE_PARAMS = frozenset(
         "word_timestamps_file",
         "song_a_file",
         "song_b_file",
+        "beat",
     }
 )
 
@@ -1689,6 +1692,18 @@ async def vox2vox(
     return await _execute(ctx, "vox2vox", plan, relay=relay)
 
 
+ADD_VOCALS_DESCRIPTION = (
+    "Sings the given lyrics over the user's own instrumental and returns the beat with vocals "
+    "plus the vocal alone. Both are the beat's exact length and start with it, so they line up "
+    "when placed together. The beat is not changed. Costs 4 credits. Takes several minutes. "
+    "Needs lyrics."
+)
+
+# The languages the lyrics can be sung in; `unknown` lets Audial tell from the lyrics.
+VocalLanguage = Literal[
+    "en", "zh", "ja", "ko", "es", "fr", "de", "pt", "it", "ru", "ar", "hi", "unknown"
+]
+
 MASHUP_SONG = (
     "A whole song, longer than 30 s and at most 10 minutes, that the user has the rights to."
 )
@@ -1796,6 +1811,123 @@ async def mashup(
         return slugify(f"{a.stem} x {b.stem}"), call
 
     return await _execute(ctx, "mashup", plan, relay=relay)
+
+
+def _add_vocals_result(result: Any) -> dict[str, Any]:
+    """What a finished add_vocals tells the model: its id, the two file names, tempo and key.
+
+    The SDK's local paths stay out; the files come back in the result's file list.
+    """
+    if not isinstance(result, dict):
+        return {"result": result}
+    shaped: dict[str, Any] = {"execution_id": result.get("exe_id")}
+    for key in ("mix", "vocal"):
+        if isinstance(result.get(key), str):
+            shaped[key] = Path(result[key]).name
+    for key in ("bpm", "key"):
+        if result.get(key) is not None:
+            shaped[key] = result[key]
+    warnings = result.get("warnings")
+    if isinstance(warnings, list):
+        shaped["warnings"] = [w for w in warnings if isinstance(w, str) and w]
+    return shaped
+
+
+def _add_vocals_note(tool: str, raw: Any) -> str:
+    """Which file is which for Add Vocals, where the vocal goes in a project, and the notes.
+
+    A note (the vocal not stretched to the beat's tempo, say) is said as it is, and then the
+    summary does not promise that the vocal lines up.
+    """
+    if tool != "add_vocals" or not isinstance(raw, dict):
+        return ""
+    mix, vocal = raw.get("mix"), raw.get("vocal")
+    warnings = [w for w in raw.get("warnings") or [] if isinstance(w, str) and w]
+    note = ""
+    if mix and vocal:
+        note = (
+            f" {mix} is the beat with the vocals on it; {vocal} is the vocal alone. Both are"
+            " exactly the beat's length and start with it, so the vocal can go on its own track"
+            " at the beat's position" + ("." if warnings else " and line up.")
+        )
+    tempo = f"{raw['bpm']} BPM" if raw.get("bpm") is not None else ""
+    key = str(raw["key"]) if raw.get("key") else ""
+    if tempo or key:
+        note += f" The beat is at {' in '.join(x for x in (tempo, key) if x)}."
+    if warnings:
+        note += " Notes on the result, to tell the user: " + " ".join(warnings)
+    return note
+
+
+@mcp.tool(
+    title="Add vocals to a beat",
+    description=ADD_VOCALS_DESCRIPTION,
+    annotations=JOB,
+)
+async def add_vocals(
+    ctx: Context,
+    beat: Annotated[
+        str,
+        FileArg,
+        Field(
+            description=(
+                "The user's own instrumental (the beat), 30 s to 6 minutes long, that the user "
+                f"has the rights to. {AUDIO_FILE}"
+            )
+        ),
+    ],
+    lyrics: Annotated[
+        str,
+        Field(
+            description=(
+                "The words to sing. Required: ask the user for them if they have not given "
+                "any. Write lyrics only when the user asks you to, and show them to the user "
+                "before running."
+            )
+        ),
+    ],
+    style: Annotated[
+        str | None,
+        Field(
+            description=(
+                "The style of the singing, in a few words, e.g. 'warm soul, female'. Optional."
+            )
+        ),
+    ] = None,
+    vocal_language: Annotated[
+        VocalLanguage,
+        Field(
+            description=(
+                "Language code of the lyrics; 'unknown' lets it be told from them. Default 'en'."
+            )
+        ),
+    ] = "en",
+    audio_format: Annotated[
+        Literal["mp3", "wav"],
+        Field(description="Format of both files. Default mp3."),
+    ] = "mp3",
+) -> JobResult:
+    relay = ProgressRelay()
+
+    def plan() -> tuple[str, Callable[[Path], Any]]:
+        # Before anything is fetched or uploaded: no lyrics, nothing to sing.
+        if not lyrics.strip():
+            raise ValidationError("lyrics: give the words to sing")
+        src = _file(beat, AUDIO_EXTENSIONS, "beat (audio file)")
+        return slugify(src.stem), lambda out: _add_vocals_result(
+            audial.add_vocals(
+                beat=str(src),
+                lyrics=lyrics,
+                prompt=(style or "").strip() or None,
+                vocal_language=vocal_language,
+                audio_format=audio_format,
+                results_folder=str(out),
+                on_progress=relay.on_progress,
+                max_wait=_settings.job_timeout_s + SDK_WAIT_HEADROOM_S,
+            )
+        )
+
+    return await _execute(ctx, "add_vocals", plan, relay=relay)
 
 
 # The tools `service_status` reports on, as its `tool` argument lists them.
@@ -2106,7 +2238,7 @@ LOCAL_ONLY_TOOLS = frozenset({"list_results", "sign_in", "sign_out"})
 # leaves out the tools that generate music or a voice and asks no permission; everything else
 # stays (stem_split, master and generate_samples included). vox2vox, which speaks or sings in
 # another voice, is left out for the same reason. /mcp keeps every tool.
-CLAUDE_OMITTED_TOOLS = frozenset({"generate_music", "text2vox", "vox2vox"})
+CLAUDE_OMITTED_TOOLS = frozenset({"generate_music", "text2vox", "vox2vox", "add_vocals"})
 
 # The tools that use a reference voice, which must be the user's own or used with consent.
 VOICE_TOOLS = ("text2vox", "vox2vox")
@@ -2114,13 +2246,18 @@ VOICE_TOOLS = ("text2vox", "vox2vox")
 # Tools /mcp (ChatGPT) leaves out until OpenAI approves a plugin version that lists them: the
 # approval fixes the tool list (tests/fixtures/chatgpt-tools-list-*.json), and OpenAI scans the
 # server daily. `AUDIAL_MCP_CHATGPT_MASHUP=on` adds mashup, and `AUDIAL_MCP_CHATGPT_VOX2VOX=on`
-# vox2vox, once a version listing it is approved.
-CHATGPT_HELD_TOOLS = frozenset({"mashup", "vox2vox"})
+# vox2vox, and `AUDIAL_MCP_CHATGPT_ADD_VOCALS=on` add_vocals, once a version listing it is
+# approved.
+CHATGPT_HELD_TOOLS = frozenset({"mashup", "vox2vox", "add_vocals"})
 
 
 def _chatgpt_omit(settings: remote_mode.RemoteSettings) -> frozenset[str]:
     """The held tools /mcp leaves out: each until its own switch is on."""
-    switched_on = {"mashup": settings.chatgpt_mashup, "vox2vox": settings.chatgpt_vox2vox}
+    switched_on = {
+        "mashup": settings.chatgpt_mashup,
+        "vox2vox": settings.chatgpt_vox2vox,
+        "add_vocals": settings.chatgpt_add_vocals,
+    }
     return frozenset(name for name in CHATGPT_HELD_TOOLS if not switched_on[name])
 
 
@@ -2168,6 +2305,12 @@ def _remote_instructions(
         else "mashup mixes two songs: song A gives the beat, song B the vocal; ask which is "
         "which when it is not clear. "
     )
+    add_vocals = (
+        ""
+        if "add_vocals" in omit
+        else "add_vocals sings the user's lyrics over their own beat: it needs the lyrics, so ask "
+        "for them. "
+    )
     return (
         "Audial runs hosted audio tools on the user's Audial account. Give each tool its audio "
         "as a file the user attached to the chat, or as an https link to the file itself. "
@@ -2184,6 +2327,7 @@ def _remote_instructions(
         "the wait; service_status says in advance which tools are warm. If a tool says the "
         "account has no runs left, pass that on as it is. "
         f"{mashup}"
+        f"{add_vocals}"
         f"{rights}"
         "sound2vital and sound2serum model one isolated sound: a loop, melody or drum pattern "
         "gives a poor preset, so say so before running one and suggest trimming it to one "

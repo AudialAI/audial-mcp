@@ -21,7 +21,7 @@ The directory policy, section 4, verbatim:
 **Decision (Zach, 2026-11-28):** the Claude listing gets its own endpoint,
 `https://mcp.audialmusic.ai/claude/mcp`, on the same server and process. It serves every tool
 but those that generate music or a voice: `generate_music` and `text2vox`, and since 0.13.0
-`vox2vox` (Vocal to Vocal, a recording sung or spoken again in another voice). They are neither
+`vox2vox` (Vocal to Vocal, a recording sung or spoken again in another voice), and since 0.14.0 `add_vocals` (lyrics sung over the user's own beat). They are neither
 listed nor callable there; a call to any of them fails like a call to a tool that
 doesn't exist. No permission email goes to Anthropic (the unsent draft is section 9 of this
 file at commit ec5786f).
@@ -30,18 +30,20 @@ Audial's tools against 4B:
 
 | Group | Tools | Under 4B? | On `/claude/mcp` |
 |---|---|---|---|
-| Generate audio with a model | `generate_music` (the Audial music model), `text2vox` (sings in a voice), `vox2vox` (a recording in another voice) | Yes, by name ("music models", "text-to-speech", "speech-to-speech") | Left out |
+| Generate audio with a model | `generate_music` (the Audial music model), `text2vox` (sings in a voice), `vox2vox` (a recording in another voice), `add_vocals` (lyrics sung over the user's beat) | Yes, by name ("music models", "text-to-speech", "speech-to-speech") | Left out |
 | Return audio a model made from the user's audio | `stem_split`, `generate_samples`, `mashup` (two of the user's songs mixed into one from their stems; added 2026-12-16) | Arguably: "uses AI models to generate ... audio content" | Kept, by Zach's choice (`mashup`: Zach, 2026-12-16, "include it in the mcp and everywhere else") |
 | Process audio without an AI model | `master` (Matchering: signal processing that matches a reference, no model) | No | Kept |
 | Return data or files that aren't audio | `analyze`, `segment`, `audio_features`, `tag_audio`, `get_lyrics`, `generate_midi`, `sound2vital`, `sound2serum`, `service_status`, `usage`, `pipeline_status`, `check_job`, `account` | No | Kept |
 
 - `https://mcp.audialmusic.ai/mcp` stays as it is, with the same 18 tools, for ChatGPT
   (`docs/LISTING-OPENAI.md`). `mashup` joins it only with `AUDIAL_MCP_CHATGPT_MASHUP=on` and
-  `vox2vox` only with `AUDIAL_MCP_CHATGPT_VOX2VOX=on`, each once OpenAI approves a plugin version
+  `vox2vox` only with `AUDIAL_MCP_CHATGPT_VOX2VOX=on`, `add_vocals` (0.14.0) only with
+  `AUDIAL_MCP_CHATGPT_ADD_VOCALS=on`, each once OpenAI approves a plugin version
   that lists it.
 - Adding `mashup` to `/claude/mcp` (0.12.0, 2026-12-16) is a material change: Zach reports it to
   Anthropic under policy 3H (draft: audial-admin `docs/mashup-launch/connector-submissions.md`).
-- `vox2vox` (0.13.0) is left out of `/claude/mcp`, like `generate_music` and `text2vox`.
+- `vox2vox` (0.13.0) and `add_vocals` (0.14.0) are left out of `/claude/mcp`, like
+  `generate_music` and `text2vox`.
 - Each endpoint's tool list is fixed at submission. Adding any left-out tool to `/claude/mcp`
   later is a material change (section 9) and would need Anthropic's written permission first.
 - The two endpoints share everything else:
