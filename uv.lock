@@ -42,7 +42,7 @@ wheels = [
 
 [[package]]
 name = "audial-mcp"
-version = "0.13.0"
+version = "0.14.0"
 source = { editable = "." }
 dependencies = [
     { name = "anyio" },
@@ -67,7 +67,7 @@ dev = [
 [package.metadata]
 requires-dist = [
     { name = "anyio", specifier = ">=4" },
-    { name = "audial-sdk", specifier = ">=2.2.0" },
+    { name = "audial-sdk", specifier = ">=2.3.0" },
     { name = "mcp", specifier = ">=2.3,<3" },
     { name = "pydantic", specifier = ">=2" },
     { name = "requests", specifier = ">=2.25" },
@@ -87,7 +87,7 @@ dev = [
 
 [[package]]
 name = "audial-sdk"
-version = "2.2.0"
+version = "2.3.0"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
     { name = "click" },
@@ -95,9 +95,9 @@ dependencies = [
     { name = "requests" },
     { name = "tqdm" },
 ]
-sdist = { url = "https://files.pythonhosted.org/packages/45/94/408c77d3a700c4f0d50bac96909404e2f5b13e707814093e8660ceaa52af/audial_sdk-2.2.0.tar.gz", hash = "sha256:5bc4f66729fb1e9008d37445bc556803d9c90e6d7e2e6d5d0232cf95207d19b9", size = 197724, upload-time = "2026-12-16T16:07:19.76Z" }
+sdist = { url = "https://files.pythonhosted.org/packages/7e/b0/d657c66f617819d400eb271aa9e7df2f4be8e69dc07d0ede14b2ce9c166b/audial_sdk-2.3.0.tar.gz", hash = "sha256:50c40c4a9417bf4a4748c5f960eea88efb3d90b60631494aedd4c5f49c367aff", size = 208340, upload-time = "2026-12-23T15:18:31.392Z" }
 wheels = [
-    { url = "https://files.pythonhosted.org/packages/33/30/dfef34bede4637ade95e932b5d0a918ec5ced11a7b5c97cd200de96d8a04/audial_sdk-2.2.0-py3-none-any.whl", hash = "sha256:b05f413819a110792b7b77775666e9cdaf8de5ec26eaab406de3983f52c488a9", size = 136168, upload-time = "2026-12-16T16:07:18.745Z" },
+    { url = "https://files.pythonhosted.org/packages/7b/1c/a8c7a39f6dc2c5875af2f4d1da96f494157fdeca1e2303df8b3acbfb04ba/audial_sdk-2.3.0-py3-none-any.whl", hash = "sha256:5b6fb3f5f4ee5c69bcea82bb82e419c7e026313950f0b523fa7724bdd758c5fe", size = 141183, upload-time = "2026-12-23T15:18:30.34Z" },
 ]
 
 [[package]]
