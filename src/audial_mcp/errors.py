@@ -149,6 +149,33 @@ def _without_link(text: str, url: Any) -> str:
     return text if not text or text[-1] in ".!?" else f"{text}."
 
 
+def _shortfall(exc: AudialLimitReached) -> tuple[int, int] | None:
+    """(needed, available) when the call costs more credits than the account has left.
+
+    The API's API_LIMIT_REACHED says so with `needed` and `available` when some credits are
+    left (a song uses 2, a batch 2 for each song, a mashup 4). The SDK's message counts only
+    used of limit, which reads as if every credit were gone.
+    """
+    body = _body(exc)
+    needed, available = body.get("needed"), body.get("available")
+    numbers = all(isinstance(v, int) and not isinstance(v, bool) for v in (needed, available))
+    return (needed, available) if numbers and needed > available else None
+
+
+def _short_of_credits(exc: AudialLimitReached, needed: int, available: int, *, link: bool) -> str:
+    """The refusal of a call that needs more credits than are left: nothing ran or was taken."""
+    text = (
+        f"This needs {needed} credits and the Audial account has {available} left, so Audial "
+        "did not run it."
+    )
+    if exc.resets_at is not None:
+        text += f" Credits refill on {exc.resets_at.strftime('%Y-%m-%d')}."
+    text += " Retrying the same call will not help."
+    if link and exc.upgrade_url:
+        text += f" More credits: {exc.upgrade_url}"
+    return text
+
+
 def _out_of_runs(exc: BaseException) -> bool:
     """The API refused the run because the account's free runs are used up (HTTP 402).
 
@@ -193,6 +220,8 @@ def to_tool_error(
         if remote:
             text = _without_link(text, _body(exc).get("upgradeUrl"))
         return ToolError(plain.plain_text(text) if chatgpt else text)
+    if isinstance(exc, AudialLimitReached) and (short := _shortfall(exc)) is not None:
+        return ToolError(_short_of_credits(exc, *short, link=not remote))
     if chatgpt and isinstance(exc, AudialLimitReached):
         return ToolError(plain.no_runs_this_month(exc))
     error = _to_tool_error(
