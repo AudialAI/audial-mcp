@@ -170,7 +170,7 @@ class RemoteSettings:
     chatgpt_vox2vox: bool = False
     # The same for `add_vocals` (Add Vocals, 0.14.0).
     chatgpt_add_vocals: bool = False
-    # The same for the five affiliate tools (affiliate program, 0.15.0).
+    # The same for the five affiliate tools (affiliate program, 0.16.0).
     chatgpt_affiliates: bool = False
 
 
