@@ -39,6 +39,9 @@ _SALES_WORD = re.compile(
     re.I,
 )
 _SENTENCE_END = re.compile(r"(?<=[.!?])\s+")
+# A sentence that offers buying as the other way forward ("Trim it to 30 seconds, or subscribe
+# to sing up to 2 minutes: <link>"): what comes before it is kept.
+_OR_ELSE = re.compile(r",\s+or\s+", re.I)
 
 # Keys whose string values are Audial's words rather than the user's content.
 _MESSAGE_KEYS = frozenset({"error", "message", "notice", "warning", "warnings", "detail", "reason"})
@@ -59,16 +62,26 @@ def no_runs_this_month(exc: AudialLimitReached) -> str:
     return f"{text} Retrying now will not help."
 
 
+def _sells(text: str) -> bool:
+    return bool(_SALES_WORD.search(text) or _SALES_LINK.search(text))
+
+
+def _unsold(sentence: str) -> str | None:
+    """A sentence as ChatGPT may see it: whole, cut before an offer to buy, or not at all."""
+    if not _sells(sentence):
+        return sentence
+    head = _OR_ELSE.split(sentence, maxsplit=1)[0]
+    if head == sentence or _sells(head):
+        return None
+    return head.rstrip(" ,;:") + "."
+
+
 def plain_text(text: str) -> str:
     """One of Audial's messages without its sentences that sell or link to a sale."""
     if _NO_RUNS.search(text):
         return NO_RUNS_LEFT
-    kept = [
-        sentence
-        for sentence in _SENTENCE_END.split(text.strip())
-        if sentence and not (_SALES_WORD.search(sentence) or _SALES_LINK.search(sentence))
-    ]
-    return " ".join(kept) or NOTHING_TO_SAY
+    kept = [_unsold(sentence) for sentence in _SENTENCE_END.split(text.strip()) if sentence]
+    return " ".join(sentence for sentence in kept if sentence) or NOTHING_TO_SAY
 
 
 def _sales_link_key(key: str) -> bool:

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import logging
 import re
+from typing import Any
 
 from audial.api.exceptions import (
     AudialAuthError,
@@ -42,17 +43,21 @@ ADDON_REFUSALS = {
 STEMS_FAILED = "We couldn't prepare this track."
 
 
+def _body(exc: BaseException) -> dict:
+    """The JSON body of the API answer an SDK error came from, or {}."""
+    response = getattr(exc, "response", None)
+    if response is None:
+        return {}
+    try:
+        parsed = response.json()
+    except Exception:  # noqa: BLE001 — no JSON body is simply no body
+        return {}
+    return parsed if isinstance(parsed, dict) else {}
+
+
 def _refusal(exc: BaseException) -> tuple[str | None, str | None]:
     """The add-on refusal code (and the stems' state) an API error carries, if it is one."""
-    body: dict = {}
-    response = getattr(exc, "response", None)
-    if response is not None:
-        try:
-            parsed = response.json()
-        except Exception:  # noqa: BLE001 — no JSON body is simply no code
-            parsed = None
-        if isinstance(parsed, dict):
-            body = parsed
+    body = _body(exc)
     code = getattr(exc, "code", None)
     if not isinstance(code, str):
         code = body.get("code")
@@ -123,12 +128,63 @@ REMOTE_AUTH_REJECTED = (
 )
 
 
+def _free_preview_limit(exc: BaseException) -> bool:
+    """The API refused a free run that asked for more than its preview (HTTP 402
+    FREE_PREVIEW_LIMIT): a Text to Vocal melody over 30 s, or a remix section starting past
+    30 s. Nothing ran and no free run was used, and the API's words say what to change.
+
+    The SDK raises SubscriptionRequiredError for it, with the API's text and `code`
+    SUBSCRIPTION_REQUIRED; the API's own code is in the answer's body.
+    """
+    if getattr(exc, "code", None) == "FREE_PREVIEW_LIMIT":
+        return True
+    return isinstance(exc, AudialError) and _body(exc).get("code") == "FREE_PREVIEW_LIMIT"
+
+
+def _without_link(text: str, url: Any) -> str:
+    """The API's words without the link they end on (remote mode names no page to buy on)."""
+    if not isinstance(url, str) or not url:
+        return text
+    text = re.sub(r"[\s:]*" + re.escape(url) + r"\.?", "", text).strip()
+    return text if not text or text[-1] in ".!?" else f"{text}."
+
+
+def _shortfall(exc: AudialLimitReached) -> tuple[int, int] | None:
+    """(needed, available) when the call costs more credits than the account has left.
+
+    The API's API_LIMIT_REACHED says so with `needed` and `available` when some credits are
+    left (a song uses 2, a batch 2 for each song, a mashup 4). The SDK's message counts only
+    used of limit, which reads as if every credit were gone.
+    """
+    body = _body(exc)
+    needed, available = body.get("needed"), body.get("available")
+    numbers = all(isinstance(v, int) and not isinstance(v, bool) for v in (needed, available))
+    return (needed, available) if numbers and needed > available else None
+
+
+def _short_of_credits(exc: AudialLimitReached, needed: int, available: int, *, link: bool) -> str:
+    """The refusal of a call that needs more credits than are left: nothing ran or was taken."""
+    text = (
+        f"This needs {needed} credits and the Audial account has {available} left, so Audial "
+        "did not run it."
+    )
+    if exc.resets_at is not None:
+        text += f" Credits refill on {exc.resets_at.strftime('%Y-%m-%d')}."
+    text += " Retrying the same call will not help."
+    if link and exc.upgrade_url:
+        text += f" More credits: {exc.upgrade_url}"
+    return text
+
+
 def _out_of_runs(exc: BaseException) -> bool:
     """The API refused the run because the account's free runs are used up (HTTP 402).
 
     The SDK raises SubscriptionRequiredError for a refused call, but a pipeline refused at one
-    of its steps comes back as a plain AudialError carrying the code and the API's words.
+    of its steps comes back as a plain AudialError carrying the code and the API's words. A
+    free run refused for asking more than its preview is not this: its words are relayed.
     """
+    if _free_preview_limit(exc):
+        return False
     if isinstance(exc, SubscriptionRequiredError):
         return True
     if not isinstance(exc, AudialError) or isinstance(exc, AudialLimitReached):
@@ -159,6 +215,13 @@ def to_tool_error(
     remote = remote or chatgpt
     if remote and _out_of_runs(exc):
         return ToolError(plain.NO_RUNS_LEFT if chatgpt else REMOTE_SUBSCRIPTION_REQUIRED)
+    if _free_preview_limit(exc):
+        text = str(exc).strip()
+        if remote:
+            text = _without_link(text, _body(exc).get("upgradeUrl"))
+        return ToolError(plain.plain_text(text) if chatgpt else text)
+    if isinstance(exc, AudialLimitReached) and (short := _shortfall(exc)) is not None:
+        return ToolError(_short_of_credits(exc, *short, link=not remote))
     if chatgpt and isinstance(exc, AudialLimitReached):
         return ToolError(plain.no_runs_this_month(exc))
     error = _to_tool_error(

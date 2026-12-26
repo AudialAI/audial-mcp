@@ -69,10 +69,10 @@ page. A key set this way takes priority over a saved sign-in.
 | `master` | Mastering, matched to a reference track |
 | `generate_samples` | Sample pack from an analysis, or from a file in one call |
 | `generate_midi` | Audio to MIDI |
-| `generate_music` | Text to music, covers, remixes, lego and understand with the Audial music model |
+| `generate_music` | Text to music, covers, remixes, lego and understand with the Audial music model (2 credits a song) |
 | `sound2vital` | One isolated sound → editable Audial Synth (Vital) preset. Not for loops or melodies |
 | `sound2serum` | One isolated sound → editable Xfer Serum 2 (.SerumPreset) preset. Not for loops or melodies |
-| `text2vox` | Lyrics + reference voice → sung vocal and MIDI |
+| `text2vox` | Lyrics + reference voice → sung vocal and MIDI (2 credits) |
 | `mashup` | Two songs → one: song A's beat under song B's vocal, beatmatched and in key, optionally with an Ableton Live project |
 | `add_vocals` | Your instrumental (30 s to 6 min) + lyrics (+ a style) → the beat with vocals sung over it, and the vocal alone, both exactly the beat's length and starting with it; any notes on the result come in the summary (4 credits, several minutes) |
 | `vox2vox` | Your recording + a voice → the same performance in that voice (Vocal to Vocal); asks for the user's consent first |
@@ -106,10 +106,17 @@ takes a `file_path` instead, and then runs `segment` on it first.
 - If a tool analysed a file and the next step failed or timed out, the error gives the new
   `analysis_id`: call the tool again with it, rather than with the file.
 
-Every job counts as one run except `analyze` (tempo and key), which never counts. Each add-on
-on an analysis (features, tags, lyrics, a sample pack) counts as one run too. On an account's
-free runs, an analysis and everything added to it count once. A call refused before the job
+A song from `generate_music` uses 2 credits (a batch of 3 uses 6; `understand`, which makes
+no audio, uses 1). `text2vox` uses 2 credits a render. A `mashup` or `add_vocals` uses 4.
+Every other job uses 1, and the BPM and key check (`analyze`) is free. Each add-on on an
+analysis (features, tags, lyrics, a sample pack) uses 1 too. A call refused before the job
 starts does not count.
+
+On an account's free runs, an analysis and everything added to it count once, and a song or a
+`text2vox` render counts as one run. A song is a 30-second preview: one song, at most 30
+seconds long, and a remix section must start in the first 30 seconds (the summary says when a
+song is a preview). `text2vox` sings up to 30 seconds of melody; a longer melody is refused
+before anything runs, with the API's message saying what to change.
 
 `generate_samples` on a file runs as an Audial *pipeline*: it prepares the track (analysis and
 stems together), then builds the pack, as one job. Each step is reported as it starts and

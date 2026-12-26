@@ -129,6 +129,112 @@ def test_local_users_keep_the_sdk_wording_with_its_links():
     assert "Subscribe at audialmusic.ai" in str(to_tool_error(PIPELINE_REFUSED, tool="x"))
 
 
+# --- a free run asking for more than its 30-second preview ----------------------------------------
+
+UPGRADE = "https://www.audialmusic.ai/product/pricing"
+MELODY_TOO_LONG = (
+    "Free runs of Text to Vocal sing up to 30 seconds of melody, and this melody is 74 seconds "
+    f"long. Trim it to 30 seconds, or subscribe to sing up to 2 minutes: {UPGRADE}"
+)
+REMIX_TOO_LATE = (
+    "On the free runs, a remix changes only the first 30 seconds of a song, and this section "
+    "starts at 45 seconds. Pick a section that starts in the first 30 seconds, or subscribe to "
+    f"remix any part: {UPGRADE}"
+)
+
+
+class Answer:
+    """The API's 402 answer, as the SDK keeps it on the error it raises."""
+
+    def __init__(self, body):
+        self.body = body
+
+    def json(self):
+        return self.body
+
+
+def preview_refusal(text: str) -> SubscriptionRequiredError:
+    body = {"code": "FREE_PREVIEW_LIMIT", "limitSeconds": 30, "seconds": 74,
+            "upgradeUrl": UPGRADE, "error": text}  # fmt: skip
+    # What the SDK raises for any 402 that is not API_LIMIT_REACHED: the API's text, its answer.
+    return SubscriptionRequiredError(text, response=Answer(body))
+
+
+def test_a_free_preview_refusal_keeps_the_apis_words_locally():
+    exc = preview_refusal(MELODY_TOO_LONG)
+    assert str(to_tool_error(exc, tool="text2vox")) == MELODY_TOO_LONG
+
+
+def test_a_free_preview_refusal_is_not_out_of_runs_remotely():
+    text = str(to_tool_error(preview_refusal(MELODY_TOO_LONG), tool="text2vox", remote=True))
+    assert text != REMOTE_SUBSCRIPTION_REQUIRED
+    assert text == MELODY_TOO_LONG.replace(f": {UPGRADE}", ".")
+    assert "http" not in text
+
+
+@pytest.mark.parametrize(
+    "api, shown",
+    [
+        (
+            MELODY_TOO_LONG,
+            "Free runs of Text to Vocal sing up to 30 seconds of melody, and this melody is 74 "
+            "seconds long. Trim it to 30 seconds.",
+        ),
+        (
+            REMIX_TOO_LATE,
+            "On the free runs, a remix changes only the first 30 seconds of a song, and this "
+            "section starts at 45 seconds. Pick a section that starts in the first 30 seconds.",
+        ),
+    ],
+)
+def test_chatgpt_hears_what_to_change_without_the_offer(api, shown):
+    text = str(to_tool_error(preview_refusal(api), tool="text2vox", remote=True, chatgpt=True))
+    assert text == shown and text != plain.NO_RUNS_LEFT
+    assert not SALES.search(text), text
+
+
+def test_a_sentence_that_only_sells_still_goes_whole():
+    assert plain.plain_text("Subscribe to sing longer, or buy more credits.") == (
+        plain.NOTHING_TO_SAY
+    )
+    assert plain.plain_text("Trim it, or wait. Upgrade for more.") == "Trim it, or wait."
+
+
+# --- a call that needs more credits than are left -------------------------------------------------
+
+
+def short_of_credits() -> AudialLimitReached:
+    """What the SDK raises for a batch of 3 songs (6 credits) with 4 left."""
+    body = {"code": "API_LIMIT_REACHED", "limit": 100, "used": 96, "needed": 6, "available": 4,
+            "resetsAt": int(RESETS.timestamp() * 1000), "upgradeUrl": UPGRADE,
+            "error": "This needs 6 credits and you have 4 left. They refill on 1 December. "
+                     f"More credits: {UPGRADE}"}  # fmt: skip
+    return AudialLimitReached.from_body(body, response=Answer(body))
+
+
+def test_a_call_short_of_credits_says_how_many_it_needs_and_how_many_are_left():
+    local = str(to_tool_error(short_of_credits(), tool="generate_music"))
+    assert local == (
+        "This needs 6 credits and the Audial account has 4 left, so Audial did not run it. "
+        "Credits refill on 2026-12-01. Retrying the same call will not help. "
+        f"More credits: {UPGRADE}"
+    )
+    remote = str(to_tool_error(short_of_credits(), tool="generate_music", remote=True))
+    assert remote == local.removesuffix(f" More credits: {UPGRADE}")
+    chatgpt = str(
+        to_tool_error(short_of_credits(), tool="generate_music", remote=True, chatgpt=True)
+    )
+    assert chatgpt == remote and "used all" not in chatgpt
+    assert not SALES.search(chatgpt), chatgpt
+
+
+def test_a_month_with_no_credits_left_reads_as_before():
+    body = {"code": "API_LIMIT_REACHED", "limit": 100, "used": 100, "upgradeUrl": UPGRADE}
+    exc = AudialLimitReached.from_body(body, response=Answer(body))
+    text = str(to_tool_error(exc, tool="stem_split", remote=True, chatgpt=True))
+    assert "used all of this month's runs (100 of 100)" in text
+
+
 # --- telling ChatGPT apart -----------------------------------------------------------------------
 
 

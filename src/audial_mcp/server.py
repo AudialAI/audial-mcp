@@ -72,12 +72,12 @@ INSTRUCTIONS = (
     "workers scale to zero, so the first job after an idle period "
     "spends extra time starting one: that shows up as a 'Warming up the machine' progress "
     "line, worth relaying to the user as the reason for the wait; service_status says in "
-    "advance which tools are warm. Every job except analyze counts as one run "
-    "(mashup, add_vocals: 4), and so does "
-    "each add-on (audio_features, tag_audio, get_lyrics, generate_samples) on an analysis; "
-    "on an account's free runs, an analysis and its add-ons count once. A call refused "
-    "before the job starts does not count. Accounts without a subscription get a small free "
-    "allowance, then need a subscription: relay the error text if one is returned. "
+    "advance which tools are warm. Credits: generate_music 2 a song, text2vox 2, mashup and "
+    "add_vocals 4, analyze 0, any other job or add-on (audio_features, tag_audio, get_lyrics, "
+    "generate_samples) 1. On an account's free runs an analysis and its add-ons count once, a "
+    "song is a 30 s preview and text2vox sings up to 30 s. A call refused before it starts "
+    "does not count. After its free runs an account needs a subscription: relay the error "
+    "text. "
     "No API key is needed: if the user is not signed in, the first tool call "
     "opens a sign-in page in their browser and continues once they approve. If a tool instead "
     "returns a sign-in link, give the user that link and the code, and retry when they say "
@@ -94,6 +94,9 @@ RESYNTH_INPUT = (
     "a poor preset even under 20 s. To use a loop, trim it to one note first."
 )
 RESYNTH_TOOLS = frozenset({"sound2vital", "sound2serum"})
+
+# How long a song made on an account's free runs may be, when the API's mark does not say.
+FREE_PREVIEW_S = 30
 
 mcp = MCPServer("audial", instructions=INSTRUCTIONS, version=__version__)
 
@@ -340,6 +343,33 @@ def _music_note(tool: str, raw: Any) -> str:
     return note
 
 
+def _preview_note(tool: str, raw: Any) -> str:
+    """A song made on an account's free runs is a short preview, and the summary says so.
+
+    The API marks such a run's execution record with `freePreview: {"seconds": 30}`, and the
+    SDK returns that record as `execution`. ChatGPT is not told what a plan would add (see
+    `audial_mcp.plain`).
+    """
+    if tool != "generate_music" or not isinstance(raw, dict):
+        return ""
+    execution = raw.get("execution")
+    preview = execution.get("freePreview") if isinstance(execution, dict) else None
+    if not isinstance(preview, dict):
+        return ""
+    seconds = preview.get("seconds")
+    if isinstance(seconds, bool) or not isinstance(seconds, (int, float)) or seconds <= 0:
+        seconds = FREE_PREVIEW_S
+    if _remote is not None and remote_mode.chatgpt_caller():
+        return (
+            f" This song is a {seconds:g}-second preview: on an account's free runs, a song is "
+            f"at most {seconds:g} seconds."
+        )
+    return (
+        f" This song is a {seconds:g}-second free preview: full-length songs and batches need "
+        "an Audial plan."
+    )
+
+
 def _vox_note(tool: str, raw: Any) -> str:
     """What a Vocal to Vocal summary adds: which file is which, the pitch shift, any warnings."""
     if tool != "vox2vox" or not isinstance(raw, dict):
@@ -500,6 +530,7 @@ def _job_result(tool: str, raw: Any, output_dir: Path, elapsed: int) -> tuple[Jo
     advice = (
         _resynth_advice(tool, raw)
         + _analysis_note(tool, raw)
+        + _preview_note(tool, raw)
         + _music_note(tool, raw)
         + _vox_note(tool, raw)
         + _mashup_note(tool, raw)
@@ -1273,8 +1304,9 @@ async def generate_music(
         float | None,
         Field(
             description=(
-                "Length in seconds, up to 360 (longer is capped). text2music ends close to it. "
-                "Omitted: the length follows the lyrics, and a cover follows its reference."
+                "Length in seconds, up to 360 (longer is capped; on free runs, 30). text2music "
+                "ends close to it. Omitted: the length follows the lyrics, and a cover follows "
+                "its reference."
             )
         ),
     ] = None,
@@ -1294,7 +1326,10 @@ async def generate_music(
         float | None,
         Field(description="Remix end time in seconds (-1 = end)."),
     ] = None,
-    batch_size: Annotated[int, Field(description="Number of variations, 1-8.")] = 1,
+    batch_size: Annotated[
+        int,
+        Field(description="Number of songs, 1-8, each 2 credits (free runs make one)."),
+    ] = 1,
     seed: Annotated[int | None, Field(description="Seed for reproducible output.")] = None,
     audio_format: Annotated[
         str,
@@ -1319,9 +1354,11 @@ async def generate_music(
 
     Text to music, covers, remixes, lego (re-render with one track emphasised),
     or analysis (understand). Use for new or transformed music, not to edit an existing mix:
-    that is master or stem_split. Takes a few minutes and counts as one run, and audio goes to
-    a new results folder. When Audial wrote the lyrics, the summary has them:
-    show them to the user, who can edit them and run again with `lyrics`.
+    that is master or stem_split. Takes a few minutes, and audio goes to a new results folder.
+    Each song uses 2 credits (batch_size 3 uses 6); understand uses 1. On an account's free
+    runs it makes one song of up to 30 seconds, a remix section must start in the first 30
+    seconds, and the summary says the song is a preview. When Audial wrote the lyrics, the
+    summary has them: show them to the user, who can edit them and run again with `lyrics`.
     """
     relay = ProgressRelay()
 
@@ -1530,8 +1567,10 @@ async def text2vox(
     Needs both a reference clip of the voice and a melody, as MIDI or audio. A MIDI melody must be
     one note at a time: a single melody line, not chords or harmony. lyrics_mode decides
     how the lyrics are lined up with the melody's notes; "per_note" is the one that gives exact
-    control. See the lyrics_mode and lyrics descriptions. Takes a few minutes and counts as one
-    run. Audio and MIDI go to a new results folder.
+    control. See the lyrics_mode and lyrics descriptions. Takes a few minutes and uses 2 credits.
+    The melody can be up to 2 minutes long, and up to 30 seconds on an account's free runs: a
+    longer one is refused before anything runs, with a message to pass on. Audio and MIDI go to
+    a new results folder.
     """
     relay = ProgressRelay()
 
