@@ -81,8 +81,8 @@ page. A key set this way takes priority over a saved sign-in.
 | `usage` | This month's API usage: plan, limit, calls used and left, reset time |
 | `affiliate_terms` | The affiliate program's current terms: version, plain summary, link |
 | `affiliate_status` | Whether the account is an affiliate: code, link, payout setup, earnings |
-| `affiliate_join` | Join the affiliate program. Shows the terms first; sends nothing until the person has agreed (`accept_terms`) |
-| `affiliate_payout_link` | Stripe's payout setup link. The person opens it and fills in the identity and bank form themselves |
+| `affiliate_join` | Join the affiliate program. The agent must show the terms from `affiliate_terms` and get the person's yes first; it then passes `accept_terms` and the `terms_version` that `affiliate_terms` returned. Nothing is sent without both |
+| `affiliate_payout_link` | Stripe's payout setup link, to finish payout setup or to manage payouts. The person opens it themselves. `country` is required the first time (only `US` for now) |
 | `affiliate_leave` | Leave the affiliate program. The code turns off at once; what was already earned is paid after its hold |
 | `list_results` | Browse previous results in your results folder |
 

@@ -2107,7 +2107,8 @@ async def usage(ctx: Context) -> dict[str, Any]:
 # --- the affiliate program ---------------------------------------------------------------------
 
 PAYOUT_LINK_NOTE = (
-    "The person must open this link themselves to finish Stripe's identity and bank form."
+    "The link opens Stripe, to finish payout setup or to manage payouts. "
+    "The person must open it themselves."
 )
 
 
@@ -2167,6 +2168,15 @@ AFFILIATE_JOIN_DESCRIPTION = (
 )
 async def affiliate_join(
     ctx: Context,
+    terms_version: Annotated[
+        str,
+        Field(
+            description=(
+                "The version that affiliate_terms returned and the person was shown. "
+                "Required: the person agrees to exactly that version."
+            )
+        ),
+    ],
     code: Annotated[
         str | None,
         Field(
@@ -2195,7 +2205,7 @@ async def affiliate_join(
             )
         await _apply_credentials(ctx)
         result = await anyio.to_thread.run_sync(
-            lambda: audial.affiliate_join(code=code, accept_terms=True)
+            lambda: audial.affiliate_join(code=code, accept_terms=True, terms_version=terms_version)
         )
         return _redact(result)
     except Exception as exc:  # noqa: BLE001 — every failure becomes a ToolError
@@ -2207,7 +2217,12 @@ async def affiliate_payout_link(
     ctx: Context,
     country: Annotated[
         str | None,
-        Field(description="Two-letter country code of the person's bank account, such as US."),
+        Field(
+            description=(
+                "Two-letter country code of the person's bank account. Required the first "
+                "time payouts are set up; only US is supported now."
+            )
+        ),
     ] = None,
 ) -> dict[str, Any]:
     """Get the Stripe link where the person sets up affiliate payouts.

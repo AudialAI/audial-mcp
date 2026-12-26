@@ -29,7 +29,10 @@ AFFILIATE_TOOLS = {
     "affiliate_payout_link",
     "affiliate_leave",
 }
-PAYOUT_NOTE = "The person must open this link themselves to finish Stripe's identity and bank form."
+PAYOUT_NOTE = (
+    "The link opens Stripe, to finish payout setup or to manage payouts. "
+    "The person must open it themselves."
+)
 
 
 @pytest.fixture
@@ -80,16 +83,23 @@ def fake_affiliate(monkeypatch, name, result=None, *, raises=None):
 @pytest.mark.anyio
 async def test_join_passes_consent_through(client, monkeypatch):
     calls = fake_affiliate(monkeypatch, "affiliate_join", {"joined": True, "code": "ZACH10"})
-    result = await client.call_tool("affiliate_join", {"code": "zach10", "accept_terms": True})
+    result = await client.call_tool(
+        "affiliate_join",
+        {"code": "zach10", "accept_terms": True, "terms_version": "2026-12-26"},
+    )
     assert not result.is_error
     assert result.structured_content["code"] == "ZACH10"
-    assert calls == [((), {"code": "zach10", "accept_terms": True})]
+    assert calls == [((), {"code": "zach10", "accept_terms": True, "terms_version": "2026-12-26"})]
 
 
 @pytest.mark.anyio
 async def test_join_without_consent_is_refused(client, monkeypatch):
     calls = fake_affiliate(monkeypatch, "affiliate_join", {"joined": True})
-    for arguments in ({}, {"code": "ZACH10"}, {"accept_terms": False}):
+    for arguments in (
+        {"terms_version": "2026-12-26"},
+        {"terms_version": "2026-12-26", "code": "ZACH10"},
+        {"terms_version": "2026-12-26", "accept_terms": False},
+    ):
         result = await client.call_tool("affiliate_join", arguments)
         assert result.is_error
         assert "affiliate_terms" in error_text(result)
@@ -104,7 +114,26 @@ async def test_join_describes_consent_and_never_implies_it(client):
         "affiliate_terms and get their yes first; pass accept_terms=true only after they agree."
     )
     assert tool.input_schema["properties"]["accept_terms"]["default"] is False
-    assert not tool.input_schema.get("required")
+    assert tool.input_schema["required"] == ["terms_version"]
+    assert (
+        "affiliate_terms returned"
+        in tool.input_schema["properties"]["terms_version"]["description"]
+    )
+
+
+@pytest.mark.anyio
+async def test_join_without_terms_version_is_refused(client, monkeypatch):
+    calls = fake_affiliate(monkeypatch, "affiliate_join", {"joined": True})
+    result = await client.call_tool("affiliate_join", {"accept_terms": True})
+    assert result.is_error
+    assert calls == []
+
+
+@pytest.mark.anyio
+async def test_payout_link_country_says_required_the_first_time(client):
+    tool = next(t for t in (await client.list_tools()).tools if t.name == "affiliate_payout_link")
+    description = tool.input_schema["properties"]["country"]["description"]
+    assert "Required the first time" in description and "US" in description
 
 
 @pytest.mark.anyio
@@ -148,7 +177,10 @@ async def test_an_api_error_reaches_the_agent_with_its_code(client, monkeypatch)
         "affiliate_join",
         raises=AudialAPIError("That code is taken.", status_code=409, code="CODE_TAKEN"),
     )
-    result = await client.call_tool("affiliate_join", {"code": "ZACH10", "accept_terms": True})
+    result = await client.call_tool(
+        "affiliate_join",
+        {"code": "ZACH10", "accept_terms": True, "terms_version": "2026-12-26"},
+    )
     assert result.is_error
     assert "That code is taken." in error_text(result) and "CODE_TAKEN" in error_text(result)
 

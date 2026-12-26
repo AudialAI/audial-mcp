@@ -10,9 +10,9 @@ plans or upgrades.
 **Before submitting:**
 - OAuth ("Sign in with Audial") is live on api.audialmusic.ai.
 - The server runs at `https://mcp.audialmusic.ai/mcp` (`.do/app-mcp.yaml`). ChatGPT uses this
-  endpoint, with every tool but `mashup` (0.12.0), `vox2vox` (0.13.0) and `add_vocals` (0.14.0). It lists
+  endpoint, with every tool but `mashup` (0.12.0), `vox2vox` (0.13.0), `add_vocals` (0.14.0) and the five affiliate tools (0.16.0: `affiliate_terms`, `affiliate_status`, `affiliate_join`, `affiliate_payout_link`, `affiliate_leave`; held back for now). It lists
   each only with its switch on (`AUDIAL_MCP_CHATGPT_MASHUP=on`, `AUDIAL_MCP_CHATGPT_VOX2VOX=on`,
-  `AUDIAL_MCP_CHATGPT_ADD_VOCALS=on`), once OpenAI
+  `AUDIAL_MCP_CHATGPT_ADD_VOCALS=on`, `AUDIAL_MCP_CHATGPT_AFFILIATES=on`), once OpenAI
   approves a plugin version that lists it: the approved version fixes the tool list (`tests/fixtures/chatgpt-tools-list-*.json`).
   0.15.0 keeps the same tools but changes the `generate_music` and `text2vox` descriptions
   (their credits and the free-run previews), so OpenAI may want a new plugin version. (The Claude listing
