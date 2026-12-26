@@ -56,6 +56,7 @@ from urllib.parse import parse_qs, quote, unquote, urlencode, urljoin, urlsplit
 
 import anyio
 import requests
+from audial.api import auth as sdk_auth
 from audial.api import device_login
 from audial.api.exceptions import AudialAuthError
 from audial.utils import config as sdk_config
@@ -169,6 +170,8 @@ class RemoteSettings:
     chatgpt_vox2vox: bool = False
     # The same for `add_vocals` (Add Vocals, 0.14.0).
     chatgpt_add_vocals: bool = False
+    # The same for the five affiliate tools (affiliate program, 0.15.0).
+    chatgpt_affiliates: bool = False
 
 
 def remote_settings(
@@ -217,6 +220,7 @@ def remote_settings(
         chatgpt_mashup=_switch(env, "AUDIAL_MCP_CHATGPT_MASHUP"),
         chatgpt_vox2vox=_switch(env, "AUDIAL_MCP_CHATGPT_VOX2VOX"),
         chatgpt_add_vocals=_switch(env, "AUDIAL_MCP_CHATGPT_ADD_VOCALS"),
+        chatgpt_affiliates=_switch(env, "AUDIAL_MCP_CHATGPT_AFFILIATES"),
     )
 
 
@@ -499,6 +503,20 @@ def _request_user_id(api_key: str | None = None) -> str | None:
     return access.subject
 
 
+# The SDK's own, kept to fall back on outside a served call (`install_sdk_credentials` swaps it).
+_sdk_client_identifier = sdk_auth.get_client_identifier
+
+
+def _request_client_identifier() -> str:
+    """`audial-mcp-chatgpt/<ver>` or `audial-mcp-claude/<ver>` for the call being served, so
+    usage is attributed to the connector; otherwise what the SDK would send."""
+    if chatgpt_caller():
+        return f"audial-mcp-chatgpt/{__version__}"
+    if claude_caller():
+        return f"audial-mcp-claude/{__version__}"
+    return _sdk_client_identifier()
+
+
 class _ContextThreadPoolExecutor(ThreadPoolExecutor):
     """A ThreadPoolExecutor whose tasks run in a copy of the submitting thread's context, so a
     task sees the request being served (`caller`). `map` submits through `submit` too."""
@@ -526,6 +544,7 @@ def install_sdk_credentials() -> Callable[[], None]:
     swaps = (
         (sdk_config.get_api_key, _request_api_key),
         (sdk_config.get_user_id, _request_user_id),
+        (sdk_auth.get_client_identifier, _request_client_identifier),
         (ThreadPoolExecutor, _ContextThreadPoolExecutor),
     )
     patched: list[tuple[Any, str, Any]] = []

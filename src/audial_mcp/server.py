@@ -21,7 +21,7 @@ import anyio
 import audial
 from audial.api import device_login
 from audial.api.constants import STATUS_FUNCTIONS
-from audial.api.exceptions import AudialAuthError, AudialError
+from audial.api.exceptions import AudialAPIError, AudialAuthError, AudialError
 from audial.functions.segment import VALID_GENRES
 from audial.utils import config as sdk_config
 from mcp.server import MCPServer
@@ -61,27 +61,27 @@ log = logging.getLogger("audial_mcp")
 INSTRUCTIONS = (
     "Audial runs hosted audio tools. Give tools full local file paths. Results are written to "
     "the user's Audial results folder and returned as file paths; tell the user where they are. "
-    "Jobs take from a few seconds (analyze) to a few minutes (stem_split, generate_music, "
-    "sound2vital, sound2serum, text2vox, vox2vox); progress notifications report elapsed "
-    "time. segment takes about half a minute and returns an analysis_id; audio_features, "
+    "Jobs take seconds (analyze) to minutes (stem_split, generate_music, sound2vital, "
+    "sound2serum, text2vox, vox2vox); progress notifications report elapsed time. segment "
+    "takes about half a minute and returns an analysis_id; audio_features, "
     "tag_audio, get_lyrics and generate_samples take it to add to that analysis (given a file, "
     "they run segment first). Tags, lyrics and sample packs wait a few minutes after a new "
     "analysis while its stems are made. mashup: song A gives the beat, song B the vocal. "
     "add_vocals needs lyrics. "
-    "pipeline_status looks up a pipeline by id. Audial's "
-    "workers scale to zero, so the first job after an idle period "
-    "spends extra time starting one: that shows up as a 'Warming up the machine' progress "
-    "line, worth relaying to the user as the reason for the wait; service_status says in "
-    "advance which tools are warm. Credits: generate_music 2 a song, text2vox 2, mashup and "
-    "add_vocals 4, analyze 0, any other job or add-on (audio_features, tag_audio, get_lyrics, "
-    "generate_samples) 1. On an account's free runs an analysis and its add-ons count once, a "
+    "pipeline_status looks up a pipeline by id. Workers scale to zero, so the first job after "
+    "an idle period is slower: a 'Warming up the machine' progress line, worth relaying as the "
+    "reason; service_status says which tools are warm. "
+    "Affiliate program: show affiliate_terms and get the person's yes before affiliate_join "
+    "with accept_terms=true; they open the payout link themselves. "
+    "Credits: generate_music 2 a song, text2vox 2, mashup and "
+    "add_vocals 4, analyze 0, any other job or add-on 1. On an account's free runs an "
+    "analysis and its add-ons count once, a "
     "song is a 30 s preview and text2vox sings up to 30 s. A call refused before it starts "
     "does not count. After its free runs an account needs a subscription: relay the error "
     "text. "
-    "No API key is needed: if the user is not signed in, the first tool call "
-    "opens a sign-in page in their browser and continues once they approve. If a tool instead "
-    "returns a sign-in link, give the user that link and the code, and retry when they say "
-    "they have approved it. "
+    "No API key is needed: if the user is not signed in, the first tool call opens a sign-in "
+    "page in their browser and continues once they approve. If a tool returns a sign-in link "
+    "instead, give the user the link and code, and retry once they have approved. "
     "sound2vital and sound2serum model one isolated sound, so check the input first: a file "
     "that is a loop, melody or drum pattern (a tempo or 'loop' in its name is a clue) gives a "
     "poor preset even under 20 s, so say so before running it and suggest trimming it to one "
@@ -145,6 +145,14 @@ JOB = ToolAnnotations(
 ACCOUNT_READ = ToolAnnotations(read_only_hint=True, destructive_hint=False, open_world_hint=False)
 LOCAL_READ_ONLY = ToolAnnotations(
     read_only_hint=True, destructive_hint=False, open_world_hint=False
+)
+# The affiliate tools change the person's own Audial account (never anything outside it).
+ACCOUNT_WRITE = ToolAnnotations(
+    read_only_hint=False, destructive_hint=False, open_world_hint=False, idempotent_hint=False
+)
+# Leaving the program turns the code off: the one affiliate tool that undoes something.
+ACCOUNT_LEAVE = ToolAnnotations(
+    read_only_hint=False, destructive_hint=True, open_world_hint=False, idempotent_hint=False
 )
 # sign_in saves a key on this computer once the user approves it in their browser.
 SIGN_IN = ToolAnnotations(
@@ -2096,6 +2104,157 @@ async def usage(ctx: Context) -> dict[str, Any]:
         raise _tool_error(exc, tool="usage") from None
 
 
+# --- the affiliate program ---------------------------------------------------------------------
+
+PAYOUT_LINK_NOTE = (
+    "The person must open this link themselves to finish Stripe's identity and bank form."
+)
+
+
+def _affiliate_error(exc: BaseException, *, tool: str) -> ToolError:
+    """A tool error that keeps the API's error code (CODE_TAKEN, RECONNECT_REQUIRED ...), so the
+    model can tell the person what to change."""
+    error = _tool_error(exc, tool=tool)
+    code = getattr(exc, "code", None)
+    if isinstance(exc, AudialAPIError) and isinstance(code, str) and code not in str(error):
+        return ToolError(f"{error} ({code})")
+    return error
+
+
+@mcp.tool(title="Affiliate program terms", annotations=ACCOUNT_READ)
+async def affiliate_terms() -> dict[str, Any]:
+    """Read the current terms of Audial's affiliate program: version, plain summary and link.
+
+    Show these to the person before they join. Needs no sign-in.
+    """
+    if _startup_error is not None:
+        raise ToolError(str(_startup_error))
+    try:
+        return _redact(await anyio.to_thread.run_sync(audial.affiliate_terms))
+    except Exception as exc:  # noqa: BLE001 — every failure becomes a ToolError
+        raise _affiliate_error(exc, tool="affiliate_terms") from None
+
+
+@mcp.tool(title="Affiliate status", annotations=ACCOUNT_READ)
+async def affiliate_status(ctx: Context) -> dict[str, Any]:
+    """Whether the account is in Audial's affiliate program, and if so its code, link and earnings.
+
+    Also says whether payout setup is complete.
+    `codeActive` turns true once Stripe payout setup is complete. `newerTerms` appears when the
+    terms have changed since the person agreed. Reading this changes nothing.
+    """
+    if _startup_error is not None:
+        raise ToolError(str(_startup_error))
+    try:
+        await _apply_credentials(ctx)
+        return _redact(await anyio.to_thread.run_sync(audial.affiliate_status))
+    except Exception as exc:  # noqa: BLE001 — every failure becomes a ToolError
+        raise _affiliate_error(exc, tool="affiliate_status") from None
+
+
+AFFILIATE_JOIN_DESCRIPTION = (
+    "Sign the person up for Audial's affiliate program. Show them the terms from "
+    "affiliate_terms and get their yes first; pass accept_terms=true only after they agree.\n\n"
+    "The code is reserved at once and turns on once the person finishes payout setup (call "
+    "affiliate_payout_link). Nothing is sent without accept_terms."
+)
+
+
+@mcp.tool(
+    title="Join the affiliate program",
+    description=AFFILIATE_JOIN_DESCRIPTION,
+    annotations=ACCOUNT_WRITE,
+)
+async def affiliate_join(
+    ctx: Context,
+    code: Annotated[
+        str | None,
+        Field(
+            description=(
+                "The code to reserve: 4 to 20 letters and digits. Audial picks one when omitted."
+            )
+        ),
+    ] = None,
+    accept_terms: Annotated[
+        bool,
+        Field(
+            description=(
+                "True only after the person has read the terms from affiliate_terms and said "
+                "yes. Never pass true on their behalf."
+            )
+        ),
+    ] = False,
+) -> dict[str, Any]:
+    if _startup_error is not None:
+        raise ToolError(str(_startup_error))
+    try:
+        if accept_terms is not True:
+            raise ValidationError(
+                "Show the person the terms from affiliate_terms and get their yes first. "
+                "Call affiliate_join again with accept_terms=true only after they agree."
+            )
+        await _apply_credentials(ctx)
+        result = await anyio.to_thread.run_sync(
+            lambda: audial.affiliate_join(code=code, accept_terms=True)
+        )
+        return _redact(result)
+    except Exception as exc:  # noqa: BLE001 — every failure becomes a ToolError
+        raise _affiliate_error(exc, tool="affiliate_join") from None
+
+
+@mcp.tool(title="Affiliate payout setup link", annotations=ACCOUNT_WRITE)
+async def affiliate_payout_link(
+    ctx: Context,
+    country: Annotated[
+        str | None,
+        Field(description="Two-letter country code of the person's bank account, such as US."),
+    ] = None,
+) -> dict[str, Any]:
+    """Get the Stripe link where the person sets up affiliate payouts.
+
+    Give the link to the person: they open it and fill in Stripe's identity and bank form
+    themselves. The affiliate code turns on once that is complete.
+    """
+    if _startup_error is not None:
+        raise ToolError(str(_startup_error))
+    try:
+        await _apply_credentials(ctx)
+        raw = await anyio.to_thread.run_sync(lambda: audial.affiliate_payout_link(country=country))
+        url = raw.get("url") if isinstance(raw, dict) else None
+        if not isinstance(url, str) or not url:
+            raise AudialError("Audial did not return a payout setup link. Try again.")
+        return {"url": url, "note": PAYOUT_LINK_NOTE}
+    except Exception as exc:  # noqa: BLE001 — every failure becomes a ToolError
+        raise _affiliate_error(exc, tool="affiliate_payout_link") from None
+
+
+@mcp.tool(title="Leave the affiliate program", annotations=ACCOUNT_LEAVE)
+async def affiliate_leave(
+    ctx: Context,
+    confirm: Annotated[
+        bool,
+        Field(description="True only after the person has said they want to leave."),
+    ] = False,
+) -> dict[str, Any]:
+    """Take the person out of Audial's affiliate program, only when they ask to leave.
+
+    The code turns off at once and earning stops that day; what was already earned is paid
+    after its hold. Nothing is sent without confirm=true.
+    """
+    if _startup_error is not None:
+        raise ToolError(str(_startup_error))
+    try:
+        if confirm is not True:
+            raise ValidationError(
+                "Ask the person to confirm they want to leave the affiliate program, then call "
+                "affiliate_leave again with confirm=true."
+            )
+        await _apply_credentials(ctx)
+        return _redact(await anyio.to_thread.run_sync(lambda: audial.affiliate_leave(confirm=True)))
+    except Exception as exc:  # noqa: BLE001 — every failure becomes a ToolError
+        raise _affiliate_error(exc, tool="affiliate_leave") from None
+
+
 # Pipeline ids are Firebase push keys; the id is interpolated into the request path, so it is
 # checked before it leaves here rather than trusted because the model supplied it.
 _PIPELINE_ID_RE = _ID_RE
@@ -2287,7 +2446,16 @@ VOICE_TOOLS = ("text2vox", "vox2vox")
 # server daily. `AUDIAL_MCP_CHATGPT_MASHUP=on` adds mashup, and `AUDIAL_MCP_CHATGPT_VOX2VOX=on`
 # vox2vox, and `AUDIAL_MCP_CHATGPT_ADD_VOCALS=on` add_vocals, once a version listing it is
 # approved.
-CHATGPT_HELD_TOOLS = frozenset({"mashup", "vox2vox", "add_vocals"})
+AFFILIATE_TOOLS = frozenset(
+    {
+        "affiliate_terms",
+        "affiliate_status",
+        "affiliate_join",
+        "affiliate_payout_link",
+        "affiliate_leave",
+    }
+)
+CHATGPT_HELD_TOOLS = frozenset({"mashup", "vox2vox", "add_vocals"}) | AFFILIATE_TOOLS
 
 
 def _chatgpt_omit(settings: remote_mode.RemoteSettings) -> frozenset[str]:
@@ -2296,6 +2464,7 @@ def _chatgpt_omit(settings: remote_mode.RemoteSettings) -> frozenset[str]:
         "mashup": settings.chatgpt_mashup,
         "vox2vox": settings.chatgpt_vox2vox,
         "add_vocals": settings.chatgpt_add_vocals,
+        **dict.fromkeys(AFFILIATE_TOOLS, settings.chatgpt_affiliates),
     }
     return frozenset(name for name in CHATGPT_HELD_TOOLS if not switched_on[name])
 
@@ -2350,6 +2519,13 @@ def _remote_instructions(
         else "add_vocals sings the user's lyrics over their own beat: it needs the lyrics, so ask "
         "for them. "
     )
+    affiliates = (
+        ""
+        if AFFILIATE_TOOLS & omit
+        else "Affiliate program: show the person affiliate_terms and get their yes before "
+        "affiliate_join with accept_terms=true; they open the affiliate_payout_link themselves "
+        "to finish Stripe's form; affiliate_leave only when they ask. "
+    )
     return (
         "Audial runs hosted audio tools on the user's Audial account. Give each tool its audio "
         "as a file the user attached to the chat, or as an https link to the file itself. "
@@ -2367,6 +2543,7 @@ def _remote_instructions(
         "account has no runs left, pass that on as it is. "
         f"{mashup}"
         f"{add_vocals}"
+        f"{affiliates}"
         f"{rights}"
         "sound2vital and sound2serum model one isolated sound: a loop, melody or drum pattern "
         "gives a poor preset, so say so before running one and suggest trimming it to one "

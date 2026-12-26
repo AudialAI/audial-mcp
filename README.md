@@ -79,6 +79,11 @@ page. A key set this way takes priority over a saved sign-in.
 | `pipeline_status` | Look up a pipeline by id: its state, each step, and the outputs so far |
 | `service_status` | Which tools have a worker awake right now, and what a cold start will cost |
 | `usage` | This month's API usage: plan, limit, calls used and left, reset time |
+| `affiliate_terms` | The affiliate program's current terms: version, plain summary, link |
+| `affiliate_status` | Whether the account is an affiliate: code, link, payout setup, earnings |
+| `affiliate_join` | Join the affiliate program. Shows the terms first; sends nothing until the person has agreed (`accept_terms`) |
+| `affiliate_payout_link` | Stripe's payout setup link. The person opens it and fills in the identity and bank form themselves |
+| `affiliate_leave` | Leave the affiliate program. The code turns off at once; what was already earned is paid after its hold |
 | `list_results` | Browse previous results in your results folder |
 
 ## Analysis and add-ons

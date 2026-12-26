@@ -108,6 +108,26 @@
       "description": "This month's Audial API usage: plan, monthly limit, calls used and left, and the reset time."
     },
     {
+      "name": "affiliate_terms",
+      "description": "Read the current terms of Audial's affiliate program: version, plain summary and link."
+    },
+    {
+      "name": "affiliate_status",
+      "description": "Whether the account is in Audial's affiliate program, and if so its code, link and earnings."
+    },
+    {
+      "name": "affiliate_join",
+      "description": "Sign the person up for Audial's affiliate program. Show them the terms from affiliate_terms and get their yes first; pass accept_terms=true only after they agree."
+    },
+    {
+      "name": "affiliate_payout_link",
+      "description": "Get the Stripe link where the person sets up affiliate payouts."
+    },
+    {
+      "name": "affiliate_leave",
+      "description": "Take the person out of Audial's affiliate program, only when they ask to leave."
+    },
+    {
       "name": "pipeline_status",
       "description": "Look up an Audial pipeline by id: its state, each step, and the outputs so far."
     },

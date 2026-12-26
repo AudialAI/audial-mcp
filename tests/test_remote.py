@@ -68,15 +68,19 @@ TOOLS = {
     "pipeline_status",
     "service_status",
     "usage",
+    "affiliate_terms",
+    "affiliate_status",
+    "affiliate_join",
+    "affiliate_payout_link",
+    "affiliate_leave",
     "list_results",
     "account",
     "sign_in",
     "sign_out",
 }
 # /mcp (ChatGPT) holds mashup back until OpenAI approves a plugin version that lists it.
-CHATGPT_TOOLS = (TOOLS - server_mod.LOCAL_ONLY_TOOLS - {"mashup", "vox2vox", "add_vocals"}) | {
-    "check_job"
-}
+HELD_FROM_CHATGPT = {"mashup", "vox2vox", "add_vocals"} | server_mod.AFFILIATE_TOOLS
+CHATGPT_TOOLS = (TOOLS - server_mod.LOCAL_ONLY_TOOLS - HELD_FROM_CHATGPT) | {"check_job"}
 
 
 def access(key: str) -> AccessToken:
@@ -1503,7 +1507,7 @@ def sse_json(text: str):
 async def test_the_claude_endpoint_lists_every_tool_but_music_and_voice_generation(
     tmp_path, stdio_settings
 ):
-    assert len(EVERY_REMOTE_TOOL) == 21 and len(CLAUDE_TOOLS) == 17 and len(CHATGPT_TOOLS) == 18
+    assert len(EVERY_REMOTE_TOOL) == 26 and len(CLAUDE_TOOLS) == 22 and len(CHATGPT_TOOLS) == 18
     async with serving(settings_for(tmp_path)) as app:
         async with connect(app, KEY_A, path=CLAUDE) as (client, _):
             claude = {t.name: t for t in (await client.list_tools()).tools}
@@ -1517,9 +1521,9 @@ async def test_the_claude_endpoint_lists_every_tool_but_music_and_voice_generati
         for name in LEFT_OUT:
             assert name not in text.lower(), (name, text)
     assert "download links" in instructions and len(instructions) < 2048
-    # Every tool it keeps is the one /mcp serves (mashup: once /mcp lists it, below).
+    # Every tool it keeps is the one /mcp serves (mashup, affiliate tools: once /mcp lists them).
     for name, tool in claude.items():
-        if name == "mashup":
+        if name == "mashup" or name in server_mod.AFFILIATE_TOOLS:
             continue
         same = everything[name]
         assert tool.title == same.title and tool.annotations == same.annotations, name
@@ -1827,7 +1831,7 @@ async def test_the_chatgpt_endpoint_lists_mashup_only_when_switched_on(tmp_path,
         listed = {t.name: t for t in (await client.list_tools()).tools}
         instructions = client.instructions
     assert (
-        set(listed) == EVERY_REMOTE_TOOL - {"vox2vox", "add_vocals"}
+        set(listed) == EVERY_REMOTE_TOOL - {"vox2vox", "add_vocals"} - server_mod.AFFILIATE_TOOLS
         and "mashup mixes two songs" in instructions
     )
     tool, same = listed["mashup"], claude["mashup"]
@@ -1865,7 +1869,7 @@ async def test_the_chatgpt_endpoint_lists_vox2vox_only_when_switched_on(tmp_path
             instructions = client.instructions
         async with connect(app, KEY_A, path=CLAUDE) as (client, _):
             still_claude = {t.name for t in (await client.list_tools()).tools}
-    assert set(listed) == EVERY_REMOTE_TOOL - {"mashup", "add_vocals"}
+    assert set(listed) == EVERY_REMOTE_TOOL - {"mashup", "add_vocals"} - server_mod.AFFILIATE_TOOLS
     assert "Before vox2vox, ask the user to confirm" in instructions
     assert listed["vox2vox"].meta["openai/fileParams"] == ["reference_file", "source_file"]
     assert "vox2vox" not in still_claude
@@ -1875,7 +1879,7 @@ async def test_the_chatgpt_endpoint_lists_vox2vox_only_when_switched_on(tmp_path
     )
     async with serving(both) as app, connect(app, KEY_A) as (client, _):
         assert {t.name for t in (await client.list_tools()).tools} == (
-            EVERY_REMOTE_TOOL - {"add_vocals"}
+            EVERY_REMOTE_TOOL - {"add_vocals"} - server_mod.AFFILIATE_TOOLS
         )
 
 
@@ -1898,7 +1902,7 @@ async def test_add_vocals_is_held_from_the_chatgpt_endpoint_unless_its_switch_is
     async with serving(on) as app, connect(app, KEY_A) as (client, _):
         listed = {t.name: t for t in (await client.list_tools()).tools}
         instructions = client.instructions
-    assert set(listed) == EVERY_REMOTE_TOOL - {"mashup", "vox2vox"}
+    assert set(listed) == EVERY_REMOTE_TOOL - {"mashup", "vox2vox"} - server_mod.AFFILIATE_TOOLS
     assert listed["add_vocals"].meta["openai/fileParams"] == ["beat"]
     assert "add_vocals" in instructions
 

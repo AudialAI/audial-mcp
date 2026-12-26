@@ -41,6 +41,12 @@ EXPECTED = {
     "mashup": JOB,
     "vox2vox": JOB,
     "add_vocals": JOB,
+    "affiliate_terms": ACCOUNT_READ,
+    "affiliate_status": ACCOUNT_READ,
+    # Join, and the Stripe setup link: write to the person's own account, undone by leaving.
+    "affiliate_join": (False, False, False),
+    "affiliate_payout_link": (False, False, False),
+    "affiliate_leave": (False, True, False),
     "service_status": ACCOUNT_READ,
     "usage": ACCOUNT_READ,
     "pipeline_status": ACCOUNT_READ,
@@ -120,7 +126,7 @@ async def test_the_claude_endpoint_keeps_every_tool_s_title_and_hints(tmp_path, 
         "add_vocals",
     }
     assert {t.name for t in claude} == set(everything) - server_mod.CLAUDE_OMITTED_TOOLS
-    assert len(everything) == 21 and len(claude) == 17
+    assert len(everything) == 26 and len(claude) == 22
     for tool in claude:
         _check(tool)
         same = everything[tool.name]
@@ -143,15 +149,19 @@ async def test_the_claude_endpoint_s_upload_tool_has_a_title_and_the_decided_hin
     claude = await server_mod._remote_server(
         settings, omit=server_mod.CLAUDE_OMITTED_TOOLS, uploads=board
     ).list_tools()
-    assert len(claude) == 18
+    assert len(claude) == 23
     for tool in claude:
         _check(tool)
     [upload] = [t for t in claude if t.name == "upload_file"]
     assert upload.annotations.title == upload.title == "Upload a file"
 
 
-def test_only_sign_out_and_upload_file_are_destructive_and_no_job_tool_is_read_only():
-    assert {name for name, hints in EXPECTED.items() if hints[1]} == {"sign_out", "upload_file"}
+def test_only_sign_out_leaving_and_upload_file_are_destructive_and_no_job_tool_is_read_only():
+    assert {name for name, hints in EXPECTED.items() if hints[1]} == {
+        "sign_out",
+        "upload_file",
+        "affiliate_leave",
+    }
     jobs = {name for name, hints in EXPECTED.items() if hints == JOB}
     assert "analyze" in jobs  # it uploads the file and records an execution
 
