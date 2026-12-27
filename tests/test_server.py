@@ -37,6 +37,11 @@ TOOLS = {
     "pipeline_status",
     "service_status",
     "usage",
+    "affiliate_terms",
+    "affiliate_status",
+    "affiliate_join",
+    "affiliate_payout_link",
+    "affiliate_leave",
     "list_results",
     "account",
     "sign_in",
@@ -101,7 +106,7 @@ CLIENT_DESCRIPTION_LIMIT = 2048
 async def test_tool_list(client):
     tools = (await client.list_tools()).tools
     assert {t.name for t in tools} == TOOLS
-    assert len(tools) == len(TOOLS) == 23
+    assert len(tools) == len(TOOLS) == 28
     for tool in tools:
         assert len(tool.description) < CLIENT_DESCRIPTION_LIMIT, tool.name
     assert len(server_mod.INSTRUCTIONS) < CLIENT_DESCRIPTION_LIMIT
@@ -521,13 +526,13 @@ def test_every_release_file_names_the_same_version():
 
 
 def test_the_sdk_floor_has_every_function_the_tools_call():
-    """audial.vox2vox arrived in audial-sdk 2.1.0: an older SDK would install and then fail at
-    the first Vocal to Vocal call."""
+    """audial.affiliate_* arrived in audial-sdk 2.4.0: an older SDK would install and then fail at
+    the first affiliate call."""
     root = Path(__file__).resolve().parent.parent
     pyproject = (root / "pyproject.toml").read_text()
     floor = re.search(r'"audial-sdk>=(\d+)\.(\d+)\.(\d+)"', pyproject)
     assert floor, "pyproject.toml has no audial-sdk>=X.Y.Z requirement"
-    assert tuple(int(part) for part in floor.groups()) >= (2, 3, 0)
+    assert tuple(int(part) for part in floor.groups()) >= (2, 4, 0)
 
 
 @pytest.mark.anyio

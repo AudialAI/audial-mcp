@@ -33,10 +33,12 @@ Audial's tools against 4B:
 | Generate audio with a model | `generate_music` (the Audial music model), `text2vox` (sings in a voice), `vox2vox` (a recording in another voice), `add_vocals` (lyrics sung over the user's beat) | Yes, by name ("music models", "text-to-speech", "speech-to-speech") | Left out |
 | Return audio a model made from the user's audio | `stem_split`, `generate_samples`, `mashup` (two of the user's songs mixed into one from their stems; added 2026-12-16) | Arguably: "uses AI models to generate ... audio content" | Kept, by Zach's choice (`mashup`: Zach, 2026-12-16, "include it in the mcp and everywhere else") |
 | Process audio without an AI model | `master` (Matchering: signal processing that matches a reference, no model) | No | Kept |
+| Manage the person's own affiliate membership | `affiliate_terms`, `affiliate_status`, `affiliate_join`, `affiliate_payout_link`, `affiliate_leave` (added 0.16.0; none touches audio) | No | Kept |
 | Return data or files that aren't audio | `analyze`, `segment`, `audio_features`, `tag_audio`, `get_lyrics`, `generate_midi`, `sound2vital`, `sound2serum`, `service_status`, `usage`, `pipeline_status`, `check_job`, `account` | No | Kept |
 
 - `https://mcp.audialmusic.ai/mcp` stays as it is, with the same 18 tools, for ChatGPT
-  (`docs/LISTING-OPENAI.md`). `mashup` joins it only with `AUDIAL_MCP_CHATGPT_MASHUP=on` and
+  (`docs/LISTING-OPENAI.md`). The five affiliate tools (0.16.0) join it only with
+  `AUDIAL_MCP_CHATGPT_AFFILIATES=on`, once OpenAI approves a plugin version that lists them. `mashup` joins it only with `AUDIAL_MCP_CHATGPT_MASHUP=on` and
   `vox2vox` only with `AUDIAL_MCP_CHATGPT_VOX2VOX=on`, `add_vocals` (0.14.0) only with
   `AUDIAL_MCP_CHATGPT_ADD_VOCALS=on`, each once OpenAI approves a plugin version
   that lists it.
@@ -65,12 +67,14 @@ Audial's tools against 4B:
 
 ## 2. Tools
 
-The portal syncs them from the server: 16 tools, every remote tool but `generate_music`,
-`text2vox` and `vox2vox`. It groups them as read-only or write. Each tool has a `title`, and
+The portal syncs them from the server: 22 tools, every remote tool but `generate_music`,
+`text2vox`, `vox2vox` and `add_vocals`. It groups them as read-only or write. Each tool has a `title`, and
 every applicable hint is set, the same as on `/mcp`:
-- read-only: `service_status`, `usage`, `pipeline_status`, `check_job`, `account`;
-- writes: the 11 tools that start a job (`readOnlyHint: false`, `destructiveHint: false`);
-- destructive: none.
+- read-only: `service_status`, `usage`, `affiliate_terms`, `affiliate_status`, `pipeline_status`,
+  `check_job`, `account`;
+- writes: the tools that start a job, and `affiliate_join` and `affiliate_payout_link`, which
+  change only the person's own Audial account (`readOnlyHint: false`, `destructiveHint: false`);
+- destructive: `affiliate_leave` (turns the person's code off).
 
 `service_status` reports only on the tools this endpoint serves.
 
