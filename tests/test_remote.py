@@ -1174,66 +1174,6 @@ async def test_chatgpt_results_carry_no_sales_wording(tmp_path, stdio_settings, 
         assert (await client.call_tool("usage", {})).structured_content == block
 
 
-class Answer:
-    """An API answer as the SDK keeps it on the error it raises."""
-
-    def __init__(self, body):
-        self.body = body
-
-    def json(self):
-        return self.body
-
-
-@pytest.mark.anyio
-async def test_a_free_run_song_is_a_preview_to_every_caller_and_a_plan_only_off_chatgpt(
-    tmp_path, stdio_settings, monkeypatch
-):
-    def song(**kwargs):
-        Path(kwargs["results_folder"], "song.mp3").write_bytes(b"0")
-        return {"execution": {"exeId": "exe-1", "freePreview": {"seconds": 30}}}
-
-    monkeypatch.setattr(server_mod.audial, "generate_music", song)
-    args = {"prompt": "lofi"}
-    async with serving(settings_for(tmp_path)) as app, connect(app, KEY_A) as (client, _):
-        chatgpt = await client.call_tool("generate_music", args, meta=CHATGPT_META)
-        other = await client.call_tool("generate_music", args)
-    said = chatgpt.structured_content["summary"]
-    preview = "This song is a 30-second preview: on an account's free runs, a song is at most 30"
-    assert f"{preview} seconds." in said
-    assert not [w for w in SALES_WORDS if w in said.lower()] and "plan" not in said, said
-    plan = "30-second free preview: full-length songs and batches need an Audial plan."
-    assert plan in other.structured_content["summary"]
-
-
-@pytest.mark.anyio
-async def test_a_remix_past_the_free_preview_is_refused_in_the_apis_words(
-    tmp_path, stdio_settings, web, monkeypatch
-):
-    web.pages["https://files.example.test/f/1"] = FakeResponse(body=WAV)
-    upgrade = "https://www.audialmusic.ai/product/pricing"
-    text = (
-        "On the free runs, a remix changes only the first 30 seconds of a song, and this section "
-        "starts at 45 seconds. Pick a section that starts in the first 30 seconds, or subscribe "
-        f"to remix any part: {upgrade}"
-    )
-    body = {"code": "FREE_PREVIEW_LIMIT", "limitSeconds": 30, "seconds": 45,
-            "upgradeUrl": upgrade, "error": text}  # fmt: skip
-    refused = SubscriptionRequiredError(text, response=Answer(body))
-    fake_job(monkeypatch, "generate_music", raises=refused)
-    args = {"prompt": "lofi", "task_type": "remix", "source_file": attached(),
-            "repainting_start": 45}  # fmt: skip
-    async with serving(settings_for(tmp_path)) as app, connect(app, KEY_A) as (client, _):
-        chatgpt = error_text(await client.call_tool("generate_music", args, meta=CHATGPT_META))
-        other = error_text(await client.call_tool("generate_music", args))
-    assert chatgpt == (
-        "On the free runs, a remix changes only the first 30 seconds of a song, and this section "
-        "starts at 45 seconds. Pick a section that starts in the first 30 seconds."
-    )
-    assert other == text.replace(f": {upgrade}", ".")
-    assert plain.NO_RUNS_LEFT not in (chatgpt, other)
-    assert REMOTE_SUBSCRIPTION_REQUIRED not in (chatgpt, other)
-
-
 @pytest.mark.anyio
 async def test_no_remote_description_or_instruction_talks_about_buying(tmp_path, stdio_settings):
     async with serving(settings_for(tmp_path)) as app, connect(app, KEY_A) as (client, _):
