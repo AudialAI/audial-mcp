@@ -14,8 +14,8 @@ plans or upgrades.
   each only with its switch on (`AUDIAL_MCP_CHATGPT_MASHUP=on`, `AUDIAL_MCP_CHATGPT_VOX2VOX=on`,
   `AUDIAL_MCP_CHATGPT_ADD_VOCALS=on`, `AUDIAL_MCP_CHATGPT_AFFILIATES=on`), once OpenAI
   approves a plugin version that lists it: the approved version fixes the tool list (`tests/fixtures/chatgpt-tools-list-*.json`).
-  0.15.0 keeps the same tools but changes the `generate_music` and `text2vox` descriptions
-  (their credits and the free-run previews), so OpenAI may want a new plugin version. (The Claude listing
+  0.16.1 puts the `generate_music` and `text2vox` descriptions back to their 0.14.0 wording (one
+  credit each, full-length free runs), the wording of those fixtures. (The Claude listing
   uses `/claude/mcp`, without music and voice generation: `docs/LISTING-CLAUDE.md`.)
 - The privacy policy has the additions in `docs/PRIVACY-CHECKLIST-LISTINGS.md`.
 

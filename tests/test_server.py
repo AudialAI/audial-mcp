@@ -403,54 +403,6 @@ async def test_music_tool_says_what_leaving_out_lyrics_does(client):
 
 
 @pytest.mark.anyio
-async def test_a_free_run_song_is_called_a_preview(client, settings, monkeypatch):
-    """The API marks a song made on the free runs (`freePreview` on its execution record)."""
-    fake_sdk(
-        monkeypatch,
-        "generate_music",
-        produce=("song.mp3",),
-        returns={
-            "execution": {"exeId": "-P3c", "freePreview": {"seconds": 30}},
-            "metadata": {"audio_seconds": [30.0]},
-        },
-    )
-    result = await client.call_tool("generate_music", {"prompt": "lofi", "batch_size": 3})
-    summary = result.structured_content["summary"]
-    assert (
-        "This song is a 30-second free preview: full-length songs and batches need an Audial "
-        "plan. Length: 30 s." in summary
-    )
-
-
-@pytest.mark.anyio
-async def test_a_paid_song_is_not_called_a_preview(client, settings, monkeypatch):
-    fake_sdk(
-        monkeypatch,
-        "generate_music",
-        produce=("song.mp3",),
-        returns={"execution": {"exeId": "-P3d"}, "metadata": {"audio_seconds": [92.0]}},
-    )
-    result = await client.call_tool("generate_music", {"prompt": "lofi"})
-    assert "preview" not in result.structured_content["summary"]
-
-
-@pytest.mark.anyio
-async def test_song_and_text2vox_descriptions_state_their_credits(client):
-    tools = {t.name: t for t in (await client.list_tools()).tools}
-    music = " ".join(tools["generate_music"].description.split())
-    assert "Each song uses 2 credits (batch_size 3 uses 6); understand uses 1." in music
-    assert "one song of up to 30 seconds" in music and "counts as one run" not in music
-    props = tools["generate_music"].input_schema["properties"]
-    assert "each 2 credits" in props["batch_size"]["description"]
-    assert "on free runs, 30" in props["audio_duration"]["description"]
-    vox = " ".join(tools["text2vox"].description.split())
-    assert "uses 2 credits" in vox and "up to 30 seconds on an account's free runs" in vox
-    assert "generate_music 2 a song, text2vox 2, mashup and add_vocals 4" in (
-        server_mod.INSTRUCTIONS
-    )
-
-
-@pytest.mark.anyio
 async def test_a_weak_preset_with_no_warning_still_gets_the_advice(client, wav, monkeypatch):
     fake_sdk(
         monkeypatch,
