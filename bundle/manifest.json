@@ -69,7 +69,7 @@
     },
     {
       "name": "generate_midi",
-      "description": "Transcribe an audio file to MIDI."
+      "description": "Transcribe one separated stem to MIDI."
     },
     {
       "name": "generate_music",

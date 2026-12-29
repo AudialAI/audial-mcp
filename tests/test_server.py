@@ -1323,3 +1323,18 @@ async def test_add_vocals_without_warnings_says_the_vocal_lines_up(client, wav, 
 
     summary = result.structured_content["summary"]
     assert "line up" in summary and "Notes" not in summary
+
+
+@pytest.mark.anyio
+async def test_generate_midi_sends_the_stem_and_leaves_the_tempo_to_detection(client, wav, monkeypatch):
+    calls = fake_sdk(monkeypatch, "generate_midi", produce=("bass.mid",))
+    result = await client.call_tool("generate_midi", {"file_path": str(wav), "stem": "bass"})
+    assert not result.is_error
+    assert calls[0][1]["stem"] == "bass" and calls[0][1]["bpm"] is None
+
+
+@pytest.mark.anyio
+async def test_generate_midi_refuses_an_unknown_stem(client, wav, monkeypatch):
+    calls = fake_sdk(monkeypatch, "generate_midi", produce=("x.mid",))
+    result = await client.call_tool("generate_midi", {"file_path": str(wav), "stem": "piano"})
+    assert result.is_error and calls == []
