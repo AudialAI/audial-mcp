@@ -924,14 +924,23 @@ async def stem_split(
     ] = None,
     algorithm: Annotated[
         str,
-        Field(description="Separation algorithm. Default 'primaudio'."),
+        Field(
+            description=(
+                "Stem model. 'primaudio' (default) or 'quintessound': 1 credit a split. Audial's Veraudio "
+                "models 'veraudio1.1', 'veraudio1.3', 'veraudio1.5' (medium, high, highest quality) cost "
+                "2 / 3 / 4 credits for each stem asked for and take longer at higher quality; an account "
+                "they aren't open to gets a refusal to pass on. Use Veraudio only when the user asks for the "
+                "best quality; say the cost first."
+            )
+        ),
     ] = "primaudio",
 ) -> JobResult:
     """Split a track into separate instrument stems, optionally retimed and rekeyed.
 
     Use for a full song or mix when the user wants vocals, drums, bass or an instrumental on
     their own. For tempo and key alone use analyze; for sections use segment. Takes a few
-    minutes and counts as one run. Stems go to a new results folder; the source is unchanged.
+    minutes. The default model costs 1 credit; a Veraudio model costs per stem (see algorithm).
+    Stems go to a new results folder; the source is unchanged.
     """
     relay = ProgressRelay()
 

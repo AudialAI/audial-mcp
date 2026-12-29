@@ -1338,3 +1338,14 @@ async def test_generate_midi_refuses_an_unknown_stem(client, wav, monkeypatch):
     calls = fake_sdk(monkeypatch, "generate_midi", produce=("x.mid",))
     result = await client.call_tool("generate_midi", {"file_path": str(wav), "stem": "piano"})
     assert result.is_error and calls == []
+
+
+@pytest.mark.anyio
+async def test_stem_split_names_the_veraudio_models_and_their_credits(client):
+    tools = {t.name: t for t in (await client.list_tools()).tools}
+    algorithm = tools["stem_split"].input_schema["properties"]["algorithm"]["description"]
+    for name in ("primaudio", "quintessound", "veraudio1.1", "veraudio1.3", "veraudio1.5"):
+        assert name in algorithm
+    assert "2 / 3 / 4 credits for each stem" in algorithm
+    assert "subscri" not in algorithm  # the hosted lists share it, and they never talk about buying
+    assert "one run" not in tools["stem_split"].description
