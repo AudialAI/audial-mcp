@@ -1326,7 +1326,9 @@ async def test_add_vocals_without_warnings_says_the_vocal_lines_up(client, wav, 
 
 
 @pytest.mark.anyio
-async def test_generate_midi_sends_the_stem_and_leaves_the_tempo_to_detection(client, wav, monkeypatch):
+async def test_generate_midi_sends_the_stem_and_leaves_the_tempo_to_detection(
+    client, wav, monkeypatch
+):
     calls = fake_sdk(monkeypatch, "generate_midi", produce=("bass.mid",))
     result = await client.call_tool("generate_midi", {"file_path": str(wav), "stem": "bass"})
     assert not result.is_error

@@ -926,11 +926,12 @@ async def stem_split(
         str,
         Field(
             description=(
-                "Stem model. 'primaudio' (default) or 'quintessound': 1 credit a split. Audial's Veraudio "
-                "models 'veraudio1.1', 'veraudio1.3', 'veraudio1.5' (medium, high, highest quality) cost "
-                "2 / 3 / 4 credits for each stem asked for and take longer at higher quality; an account "
-                "they aren't open to gets a refusal to pass on. Use Veraudio only when the user asks for the "
-                "best quality; say the cost first."
+                "Stem model. 'primaudio' (default) or 'quintessound': 1 credit a split. "
+                "Audial's Veraudio models 'veraudio1.1', 'veraudio1.3', 'veraudio1.5' "
+                "(medium, high, highest quality) cost 2 / 3 / 4 credits for each stem asked "
+                "for and take longer at higher quality; an account they aren't open to gets a "
+                "refusal to pass on. Use Veraudio only when the user asks for the best quality; "
+                "say the cost first."
             )
         ),
     ] = "primaudio",
@@ -1222,13 +1223,18 @@ async def generate_midi(
     stem: Annotated[
         Literal["bass", "drums", "vocals", "other"] | None,
         Field(
-            description="Which separated stem the file is: bass, drums, vocals or other. One stem per call."
+            description=(
+                "Which separated stem the file is: bass, drums, vocals or other. One stem per call."
+            )
         ),
     ] = None,
     bpm: Annotated[
         float | None,
         Field(
-            description="The song's tempo (30-300), written into the MIDI. Leave it out to detect it from the audio."
+            description=(
+                "The song's tempo (30-300), written into the MIDI. "
+                "Leave it out to detect it from the audio."
+            )
         ),
     ] = None,
 ) -> JobResult:
