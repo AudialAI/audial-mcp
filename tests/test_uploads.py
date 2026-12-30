@@ -723,7 +723,8 @@ async def test_the_chatgpt_endpoint_lists_its_tools_byte_for_byte_as_before(
     tmp_path, stdio_settings, gate, version
 ):
     """/mcp (ChatGPT) is unchanged: its tools/list is the one the server sent before uploads
-    existed and before mcp 2.3.0 (captured at 8c33945 on mcp 2.2.0), whatever the gate says."""
+    existed and before mcp 2.3.0 (captured at 8c33945 on mcp 2.2.0), whatever the gate says.
+    Changed on purpose 2026-12-29 (Zach): generate_midi takes `stem`, stem_split names Veraudio."""
     settings = remote_mode.remote_settings(
         host="0.0.0.0",
         port=8080,

@@ -924,14 +924,24 @@ async def stem_split(
     ] = None,
     algorithm: Annotated[
         str,
-        Field(description="Separation algorithm. Default 'primaudio'."),
+        Field(
+            description=(
+                "Stem model. 'primaudio' (default) or 'quintessound': 1 credit a split. "
+                "Audial's Veraudio models 'veraudio1.1', 'veraudio1.3', 'veraudio1.5' "
+                "(medium, high, highest quality) cost 2 / 3 / 4 credits for each stem asked "
+                "for and take longer at higher quality; an account they aren't open to gets a "
+                "refusal to pass on. Use Veraudio only when the user asks for the best quality; "
+                "say the cost first."
+            )
+        ),
     ] = "primaudio",
 ) -> JobResult:
     """Split a track into separate instrument stems, optionally retimed and rekeyed.
 
     Use for a full song or mix when the user wants vocals, drums, bass or an instrumental on
     their own. For tempo and key alone use analyze; for sections use segment. Takes a few
-    minutes and counts as one run. Stems go to a new results folder; the source is unchanged.
+    minutes. The default model costs 1 credit; a Veraudio model costs per stem (see algorithm).
+    Stems go to a new results folder; the source is unchanged.
     """
     relay = ProgressRelay()
 
@@ -1210,15 +1220,30 @@ async def generate_samples(
 async def generate_midi(
     ctx: Context,
     file_path: FilePath,
+    stem: Annotated[
+        Literal["bass", "drums", "vocals", "other"] | None,
+        Field(
+            description=(
+                "Which separated stem the file is: bass, drums, vocals or other. One stem per call."
+            )
+        ),
+    ] = None,
     bpm: Annotated[
         float | None,
-        Field(description="Override the detected tempo for note quantisation."),
+        Field(
+            description=(
+                "The song's tempo (30-300), written into the MIDI. "
+                "Leave it out to detect it from the audio."
+            )
+        ),
     ] = None,
 ) -> JobResult:
-    """Transcribe an audio file to MIDI.
+    """Transcribe one separated stem to MIDI.
 
-    Use to get notes out of audio. On a full mix, run stem_split first and transcribe the stem
-    you want. Counts as one run. MIDI files go to a new results folder; the source is unchanged.
+    Use to get notes out of audio. On a full mix, run stem_split first, then call this once per stem
+    you want, with `stem` set to which one it is. Costs 2 credits (4 if the stem is longer than 5
+    minutes), or one free run; stems over 10 minutes can't be converted. MIDI files go to a new
+    results folder; the source is unchanged.
     """
     relay = ProgressRelay()
 
@@ -1227,6 +1252,7 @@ async def generate_midi(
         return slugify(src.stem), lambda out: audial.generate_midi(
             file_path=str(src),
             bpm=bpm,
+            stem=stem,
             results_folder=str(out),
             max_wait=_settings.job_timeout_s + SDK_WAIT_HEADROOM_S,
             on_progress=relay.on_progress,

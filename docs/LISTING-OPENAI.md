@@ -17,6 +17,8 @@ plans or upgrades.
   0.16.1 puts the `generate_music` and `text2vox` descriptions back to their 0.14.0 wording (one
   credit each, full-length free runs), the wording of those fixtures. (The Claude listing
   uses `/claude/mcp`, without music and voice generation: `docs/LISTING-CLAUDE.md`.)
+  0.17.0 changes two tools, with Zach's approval (2026-12-29): `generate_midi` takes `stem`
+  (MIDI from one separated stem) and `stem_split` names the Veraudio models. The fixtures carry both.
 - The privacy policy has the additions in `docs/PRIVACY-CHECKLIST-LISTINGS.md`.
 
 **Zach fills in four things:** the links to his sample files, the video link, and the
