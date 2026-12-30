@@ -60,7 +60,7 @@ page. A key set this way takes priority over a saved sign-in.
 
 | Tool | What it does |
 |---|---|
-| `stem_split` | Split a track into vocals, drums, bass, other (optionally retime / rekey) |
+| `stem_split` | Split a track into vocals, drums, bass, other (optionally retime / rekey); Veraudio models for higher quality |
 | `analyze` | BPM, key and other characteristics |
 | `segment` | Song sections, tempo, bars and key from the mix, in about half a minute; returns an `analysis_id` |
 | `audio_features` | Energy, danceability and loudness for the song and each section, plus the key, mode and tatum |
@@ -68,7 +68,7 @@ page. A key set this way takes priority over a saved sign-in.
 | `get_lyrics` | Lyrics as timed lines, and when the vocal starts (word timings in the saved file) |
 | `master` | Mastering, matched to a reference track |
 | `generate_samples` | Sample pack from an analysis, or from a file in one call |
-| `generate_midi` | Audio to MIDI |
+| `generate_midi` | One separated stem (bass, drums, vocals or other) to MIDI: 2 credits, 4 over 5 minutes |
 | `generate_music` | Text to music, covers, remixes, lego and understand with the Audial music model |
 | `sound2vital` | One isolated sound → editable Audial Synth (Vital) preset. Not for loops or melodies |
 | `sound2serum` | One isolated sound → editable Xfer Serum 2 (.SerumPreset) preset. Not for loops or melodies |
