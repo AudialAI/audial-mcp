@@ -928,8 +928,8 @@ async def stem_split(
             description=(
                 "Stem model. 'primaudio' (default) or 'quintessound': 1 credit a split. "
                 "Audial's Veraudio models 'veraudio1.1', 'veraudio1.3', 'veraudio1.5' "
-                "(medium, high, highest quality) cost 2 / 3 / 4 credits for each stem asked "
-                "for and take longer at higher quality; an account they aren't open to gets a "
+                "cost 2 / 3 / 4 credits for each stem asked for; a higher number gives better "
+                "quality and takes longer. An account they aren't open to gets a "
                 "refusal to pass on. Use Veraudio only when the user asks for the best quality; "
                 "say the cost first."
             )
